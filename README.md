@@ -3,7 +3,7 @@
 ![Built with GRAB v1.1.0](docs/badges/built-with-grab.svg)
 ![Powered by Grex JS v1.0.0](docs/badges/powered-by-grex-js.svg)
 ![GRAB Ecosystem Step 6 — DataGrab](docs/badges/ecosystem-step-6.svg)
-![Release v1.6.9](docs/badges/release-v1.5.0.svg)
+![Release v1.6.9](docs/badges/release-v1.6.9.svg)
 
 **Latest Release:** `v1.6.9` — **DataGrab** is the native desktop vibe-coding IDE, local `Grisp` (`grab.exe`) multi-worker supervisor, `grab` workspace manager, Unified **`Grex AI`** Adaptive Reasoning studio, and Step 5 Fleet / DB Explorer / DNS / Author Workbench for **Step 6 of the Post-1.0 GRAB Ecosystem**.
 

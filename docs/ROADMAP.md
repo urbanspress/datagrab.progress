@@ -213,3 +213,18 @@ The title bar and footer drop redundant labels. The activity rail holds Settings
 - Move the workspace switches into the native title bar and put database search, appearance, and connection controls on the activity rail.
 - Manage connections in a keyboard-accessible drawer. Keep table documents scoped to their database target and retain separate SQL tabs, exact values, approvals, and snapshots.
 - Embed the emerald mark in the Windows GUI launcher and the Inno Setup installer.
+
+---
+
+## `v2.0.0` — Coordinated `Tier 3` Lexical Path Rename & Breaking Cleanup
+
+**Status:** Planned — Major Breaking Release (requires explicit project-owner approval per `ADR-027c`; deferred from `v1.x` to preserve 100% backwards compatibility)
+
+Scope:
+- **Coordinated `Tier 3` Lexical Path Migration (`datagrab.progress` & `grex-ai.progress`):** Perform the breaking internal path and package renames deferred during `v1.x` in a single synchronized `v2.0` cutover:
+  - `cmd/groxy-desk/` -> `cmd/datagrab/`
+  - `internal/groxybridge/` -> `internal/grexbridge/`
+  - `GROXY-EXPERT.md` -> `GREX-EXPERT.md` (Grex AI)
+  - `public/groxy/` -> `public/grex/` (Grex AI)
+  - `src/groxy.grab` -> `src/grex.grab` (Grex AI)
+- **Cross-Repo Caller Fixtures & Test Alignment:** Update all cross-repository integration suites, Go/GRAB/Node imports, Windows packaging/Inno Setup scripts, and caller fixtures/tests across the ecosystem in tandem so all four verification gates pass after the `v2.0` path cutover.

@@ -3,15 +3,15 @@
 ![Built with GRAB v1.1.0](docs/badges/built-with-grab.svg)
 ![Powered by Grex JS v1.0.0](docs/badges/powered-by-grex-js.svg)
 ![GRAB Ecosystem Step 6 — DataGrab](docs/badges/ecosystem-step-6.svg)
-![Release v1.5.0](docs/badges/release-v1.5.0.svg)
+![Release v1.6.9](docs/badges/release-v1.5.0.svg)
 
-**DataGrab** is the native desktop vibe-coding IDE, local `Grisp` (`grab.exe`) multi-worker supervisor, `grabman v1.0.0` workspace manager, Unified **`Grex AI`** Adaptive Reasoning studio, and Step 5 Fleet / DB Explorer / DNS / Author Workbench for **Step 6 of the Post-1.0 GRAB Ecosystem**.
+**Latest Release:** `v1.6.9` — **DataGrab** is the native desktop vibe-coding IDE, local `Grisp` (`grab.exe`) multi-worker supervisor, `grab` workspace manager, Unified **`Grex AI`** Adaptive Reasoning studio, and Step 5 Fleet / DB Explorer / DNS / Author Workbench for **Step 6 of the Post-1.0 GRAB Ecosystem**.
 
 DataGrab accepts `GREX_DESK_` settings for the local daemon, browser origins, Radar and CMS connections, tool locations and master key. Existing `GROXY_DESK_` names remain supported. Keep the existing master key value when migrating encrypted profiles.
 
-- **Local release candidate** `v1.6.0` introduces the DataGrab name, a connection drawer, table tabs, and six themes. Start with the [DataGrab walkthrough](docs/releases/pdf/DataGrab-v1.6.0-Guide.pdf), [release notes](docs/releases/pdf/DataGrab-v1.6.0-RELEASE-NOTES.md), and [roadmap](docs/ROADMAP.md).
-- **Published release** `v1.5.0` is available under the Groxy Desk name. See the [changelog](CHANGELOG.md).
-- **Built Strictly Upon Frozen Baselines:** `GRAB v1.1.0`, `Grex JS v1.0.0`, `GrabLab CMS v1.0.1`, `Grex Theme Builder v1.0.0`, `Groxy AI v1.0.0`, `grabman v1.0.0`, `Grabtaculous v1.1.0`, and `Gashboard v1.0.0` (with optional `Groxy AI v1.8.0` Bestseller Radar & `GrabLab CMS v1.4.0`/`v1.5.0` draft handoff).
+- **Latest release** `v1.6.9` builds on the `v1.6.0` DataGrab milestone (connection drawer, table tabs, six themes). Start with the [DataGrab walkthrough](docs/releases/pdf/DataGrab-v1.6.0-Guide.pdf), [release notes](docs/releases/pdf/DataGrab-v1.6.0-RELEASE-NOTES.md), and [roadmap](docs/ROADMAP.md).
+- **Historical `v1.5.0`** release notes are archived in the [changelog](CHANGELOG.md).
+- **Built Strictly Upon Frozen Baselines:** `GRAB v1.1.0`, `Grex JS v1.0.0`, `GrabLab CMS v1.0.1`, `Grex Theme Builder v1.0.0`, `Grex AI v1.0.0`, `Grabtaculous v1.1.0`, and `Gashboard v1.0.0` (with optional `Grex AI v1.8.0` Bestseller Radar & `GrabLab CMS v1.4.0`/`v1.5.0` draft handoff).
 - **Development Repo (`origin`):** `https://github.com/urbanspress/datagrab.progress`
 - **Production Release Repo (`stable`):** `https://github.com/urbanspress/datagrab.stable`
 
@@ -40,21 +40,21 @@ DataGrab accepts `GREX_DESK_` settings for the local daemon, browser origins, Ra
 - **Tab 2 — `Browser & Radar` (Full-Height 50/50 Split Pane):**
   - Isolated WebView2 allowlisted browser with live `GRAB-E402` origin-lock badge on the left; Bestseller Radar niche explorer, `BRAND-DNA.md` organization prefill preview, and separately approved `GrabLab CMS` draft handoff (`status_enforced: "draft"`) on the right.
 - **Tab 3 — `Code & Grex Studio` (Clean 3-Pane Vibe-Coding Studio):**
-  - Confined workspace explorer, `grabman v1.0.0` tools, and collapsible `Grisp` / Step 5 / DNS / Author accordions on the left; `.grab`/`.html` workbench + responsive `Grex` preview canvas in the center; Unified `Groxy AI` co-pilot, 22-rule audit scorecard, and Pre-Mutation Snapshots on the right.
+  - Confined workspace explorer, `grab` CLI tools, and collapsible `Grisp` / Step 5 / DNS / Author accordions on the left; `.grab`/`.html` workbench + responsive `Grex` preview canvas in the center; Unified `Grex AI` co-pilot, 22-rule audit scorecard, and Pre-Mutation Snapshots on the right.
 
 ## Key Features (`v1.1.0`, `v1.0.1` & `v1.0.0` GA)
 - **NGINX `1.30.6` (`http2 on;`) & `GRAB v1.1.0` `--trusted-proxy` Edge Alignment (`v1.0.1` / `GROXY-DESK-SPEC-101.md`):**
   - Updated `renderEdgeHTTPSConfig` in `internal/dns/dns.go` to emit `listen 443 ssl;`, `listen [::]:443 ssl;`, `http2 on;`, and the complete `Host` / `X-Real-IP` / `X-Forwarded-For` / `X-Forwarded-Proto` / `X-Forwarded-Host` header tuple for seamless compatibility with **Grabtaculous `v1.1.0`** official `nginx.org` NGINX `1.30.6`.
 - **Branded Windows Inno Setup 6 Installer (`dist/Groxy-Desk-Setup-1.0.1.exe` / `installer/groxy-desk.iss`):**
-  - Flicker-free modern Windows `.exe` installer (**never `.msi`**) deploying `groxy-desk.exe`, `groxy-deskd.exe`, side-by-side `bin/grab.exe` (`v1.1.0`) + `bin/grabman.exe` (`v1.0.0`), Pure `Grex JS v1.0.0` web assets, and `Groxy-Desk-v1.0.1-Guide.pdf` under `{localappdata}\Groxy Desk` (`PrivilegesRequired=lowest`, zero mandatory UAC elevation), while strictly preserving user workspaces, encrypted vaults (`v1:...`), and `GROXY-SAFE-001` Pre-Mutation Snapshots on upgrade or uninstall.
+  - Flicker-free modern Windows `.exe` installer (**never `.msi`**) deploying `datagrab.exe`, `datagrabd.exe`, side-by-side `bin/grab.exe` (`v1.1.0`), Pure `Grex JS v1.0.0` web assets, and the walkthrough PDF guide under `{localappdata}\DataGrab` (`PrivilegesRequired=lowest`, zero mandatory UAC elevation), while strictly preserving user workspaces, encrypted vaults (`v1:...`), and `GROXY-SAFE-001` Pre-Mutation Snapshots on upgrade or uninstall.
 - **Pre-`v1.0.0` 7-Layer Audit Sign-Off & Frozen Contracts (`specifications/GROXY-DESK-SPEC-100.md`):**
   - Freezes all **55 HTTP paths (57 route handlers)** on `127.0.0.1:9490`, all **13 unified `grab mcp` tools**, and the complete error taxonomy (`GRAB-E401`, `DESK-E101`, `DESK-E301`–`DESK-E304`, `DESK-E403`, `DESK-E405`, `DESK-E406`, `DESK-E409`, `DESK-E422`, `DESK-E501`–`DESK-E503`), including clean Ollama child-process teardown in `(*Server).Shutdown` and pre-token `DESK-E303` DNS email re-verification + explicit `SPF`/`DKIM`/`DMARC` protection.
 
 ## Key Features (`v0.3.0`)
-- **Step 5 Fleet & `grabtaculous` Bridge (`internal/fleet/`):** Connects over `known_hosts`-pinned SSH (`SHA256:...` fingerprint verification — `403 DESK-E405` on mismatch, zero `InsecureIgnoreHostKey`, zero public VPS admin portals) to remote `grabtaculousd` (`127.0.0.1:9440`), integrates `grabman` (`doctor`, `solve --verify`, `Site DNA` validation `422 DESK-E302`), and enforces `--read-only` non-root `@sha256` deployments behind single-use `approval_token` + SHA-256 Pre-Deploy Snapshot (`snap_deploy_*`) rollback.
+- **Step 5 Fleet & `grabtaculous` Bridge (`internal/fleet/`):** Connects over `known_hosts`-pinned SSH (`SHA256:...` fingerprint verification — `403 DESK-E405` on mismatch, zero `InsecureIgnoreHostKey`, zero public VPS admin portals) to remote `grabtaculousd` (`127.0.0.1:9440`), integrates `grab` (`doctor`, `solve --verify`, `Site DNA` validation `422 DESK-E302`), and enforces `--read-only` non-root `@sha256` deployments behind single-use `approval_token` + SHA-256 Pre-Deploy Snapshot (`snap_deploy_*`) rollback.
 - **Encrypted `127.0.0.1` SSH Database Tunnels & Visual DB Explorer (`internal/dbstudio/`):** Manages up to 8 concurrent `127.0.0.1:15432–15439` SSH tunnels (`409 DESK-E409`) for PostgreSQL/MariaDB plus confined local SQLite (`GRAB-E401`), paginated browsing (`<= 100` rows/page) with exact `ADR-025c` base-10 wire strings, strict read-only SQL default (`403 DESK-E406` on writes), and Pre-Mutation Snapshot (`snap_db_*`) gated writes/rollbacks.
 - **Namecheap `AES-256-GCM` Vault & Domain -> DNS -> Auto-HTTPS Wizard (`internal/dns/`):** Encrypts Namecheap API credentials at rest (`v1:...`), blocks edits that drop or modify `MX`/`TXT`/`SPF`/`DKIM`/`DMARC`/`CAA`/`SRV` email records (`422 DESK-E303`), checks live DNS propagation (`422 DESK-E304`) before ACME, and configures Caddy, Nginx + Certbot, or Cloudflare Tunnel Auto-HTTPS to `127.0.0.1:8765–8772` with 1-click snapshot rollback.
-- **1-Click Local "Author Mode" & Optional Open-Weights Model Launcher (`internal/author/`):** Initializes a local **GrabLab CMS + Groxy AI** workspace pre-configured for **Author Mode** (`Book`, `Chapter`, `CharacterBible`, `WorldLore`, `status_enforced: "draft"`, `SITE-CONTEXT.md`, XSS-safe `schema.org/Book` JSON-LD) alongside a `127.0.0.1:11434` Ollama status check/launcher (zero required cloud fees, zero model-switching dropdowns).
+- **1-Click Local "Author Mode" & Optional Open-Weights Model Launcher (`internal/author/`):** Initializes a local **GrabLab CMS + Grex AI** workspace pre-configured for **Author Mode** (`Book`, `Chapter`, `CharacterBible`, `WorldLore`, `status_enforced: "draft"`, `SITE-CONTEXT.md`, XSS-safe `schema.org/Book` JSON-LD) alongside a `127.0.0.1:11434` Ollama status check/launcher (zero required cloud fees, zero model-switching dropdowns).
 
 ## Key Features (`v0.2.0`)
 - **Unified 13-Tool `grab mcp` Bridge:** Core GRAB `v1.1.0` stdio tools (`grab_check`, `grab_format`, `grab_inspect_routes`, `grab_inspect_schema`, `grab_scaffold`), GrabLab CMS `v1.0.1` draft/layout tools (`status_enforced: "draft"`, `422/-32602` validation), and Grex Theme Builder `v1.0.0` layout endpoints (`actor: "groxy-ai"`, 1-click `Ctrl+Z` undo parity).
@@ -68,8 +68,8 @@ DataGrab accepts `GREX_DESK_` settings for the local daemon, browser origins, Ra
    - Constant-time `Authorization: Bearer` + `X-CSRF-Token` validation (`403 DESK-E403`), memory-only session delivery over `window.chrome.webview`, strict CSP (`script-src 'self'`), and `GRAB-E401` path/symlink/junction/sensitive-file confinement.
 2. **Local `Grisp` (`grab.exe`) Multi-Worker Supervisor (`127.0.0.1:8765–8772`):**
    - Run, monitor (`/_health` & `/_ready`), `grab check`-preflight atomic-reload, inspect secret-redacted logs for, and cleanly shut down up to 8 concurrent GRAB projects from one screen.
-3. **Built-In `grabman v1.0.0` Workspace Manager:**
-   - Scaffold apps (`app`, `cms-stack`, `ai-stack`) behind single-use approval tokens, run `grabman doctor`, verify lockfiles (`grabman solve --verify`), and check canonical `.grab` + `.grab.html` parity in one click.
+3. **Built-In `grab` Workspace Manager:**
+   - Scaffold apps (`app`, `cms-stack`, `ai-stack`) behind single-use approval tokens, run `grab doctor`, verify lockfiles (`grab solve --verify`), and check canonical `.grab` + `.grab.html` parity in one click.
 4. **Unified `Grex AI` + Adaptive Reasoning Router (`GROXY-SAFE-001`):**
    - Single permanent assistant identity (`Grex AI`) with **zero model-switching dropdowns**.
    - Routes quick inspections and 22-rule WCAG/SEO/DOM/Link scorecard audits to the `fast` instant path, and gates code/template mutations on the `deep` path behind Plan -> Pre-Mutation SHA-256 Snapshot -> single-use target-bound `approval_token` (`403`/`409`) -> 1-click Snapshot Rollback.
@@ -108,7 +108,7 @@ govulncheck ./...
 C:\Development\grab.progress\dist\grab-windows-amd64.exe check src/desk.grab views/workbench.grab.html
 C:\Development\grab.progress\dist\grab-windows-amd64.exe format src/desk.grab
 
-# Gate 2: Pure Grex JS v1.0.0 DOM, WCAG AA, ADR-025c & Unified Groxy AI checks
+# Gate 2: Pure Grex JS v1.0.0 DOM, WCAG AA, ADR-025c & Unified Grex AI checks
 node --test tests/*.test.js
 
 # Gate 4 (and Gate 3 live probes): End-to-end multi-layer integration suite

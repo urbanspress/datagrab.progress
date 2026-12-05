@@ -12,6 +12,8 @@ DataGrab accepts `GREX_DESK_` settings for the local daemon, browser origins, Ra
 - **Local release candidate** `v1.6.0` introduces the DataGrab name, a connection drawer, table tabs, and six themes. Start with the [DataGrab walkthrough](docs/releases/pdf/DataGrab-v1.6.0-Guide.pdf), [release notes](docs/releases/pdf/DataGrab-v1.6.0-RELEASE-NOTES.md), and [roadmap](docs/ROADMAP.md).
 - **Published release** `v1.5.0` is available under the Groxy Desk name. See the [changelog](CHANGELOG.md).
 - **Built Strictly Upon Frozen Baselines:** `GRAB v1.1.0`, `Grex JS v1.0.0`, `GrabLab CMS v1.0.1`, `Grex Theme Builder v1.0.0`, `Groxy AI v1.0.0`, `grabman v1.0.0`, `Grabtaculous v1.1.0`, and `Gashboard v1.0.0` (with optional `Groxy AI v1.8.0` Bestseller Radar & `GrabLab CMS v1.4.0`/`v1.5.0` draft handoff).
+- **Development Repo (`origin`):** `https://github.com/urbanspress/datagrab.progress`
+- **Production Release Repo (`stable`):** `https://github.com/urbanspress/datagrab.stable`
 
 ---
 

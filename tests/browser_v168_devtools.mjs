@@ -1,9 +1,10 @@
 // Run with node tests/browser_v168_devtools.mjs [Windows package directory].
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { pruneVerifyScratchDirs } from "./helpers/dist-cleanup.js";
 
 const packageDir = resolve(process.argv[2] || "dist/v1.6.8-devtools");
 const temp = await mkdtemp(resolve("dist/browser-v168-devtools-"));
@@ -27,6 +28,7 @@ const host = spawn(join(packageDir, "datagrabd-windows-amd64.exe"), [
 ], { stdio: "ignore", windowsHide: true });
 let chrome;
 let socket;
+let passed = false;
 try {
   const session = await until("isolated DataGrab session", async () => {
     try { return JSON.parse(await readFile(sessionPath, "utf8")); }
@@ -302,10 +304,15 @@ try {
     ["books", "authors"]);
   assert.deepEqual(await render(() => [document.querySelectorAll("div").length, window.innerHTMLWriteCount]), [0, 0]);
   console.log("DataGrab 1.6.8 rendered DOM and pre-drop drag checks passed.");
+  passed = true;
 } finally {
   socket?.close();
   chrome?.kill();
   host.kill();
+  await rm(temp, { recursive: true, force: true }).catch(() => {});
+  if (passed) {
+    await pruneVerifyScratchDirs(resolve("dist"));
+  }
 }
 
 async function until(description, check) {

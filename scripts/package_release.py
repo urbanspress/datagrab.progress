@@ -193,6 +193,23 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest().lower()
 
 
+def prune_verify_scratch_dirs(dist_root: Path) -> list[str]:
+    """Remove temporary dist/verify-* scratch entries once packaging/verification succeeds,
+    leaving numbered release directories (e.g. v1.6.7, v1.6.8, v1.6.9-devtools) intact."""
+    if not dist_root.is_dir():
+        return []
+    removed = []
+    for entry in sorted(dist_root.iterdir()):
+        if not entry.name.startswith("verify-"):
+            continue
+        if entry.is_dir():
+            shutil.rmtree(entry, ignore_errors=True)
+        else:
+            entry.unlink(missing_ok=True)
+        removed.append(entry.name)
+    return removed
+
+
 def verify_frozen_cli(path: Path, version: str):
     output = subprocess.check_output([str(path), "--version"], text=True, timeout=15)
     if not re.search(rf"(?<![\w.])v?{re.escape(version)}(?![\w.+-])", output):
@@ -325,6 +342,11 @@ def main():
     print(f"\nPackaged release artifacts in {dist_dir}:")
     for p in artifact_paths + [sums_file]:
         print(f"  - {p.name} ({p.stat().st_size} bytes)")
+
+    prune_target = DIST_DIR if (dist_dir == DIST_DIR or dist_dir.parent == DIST_DIR) else dist_dir
+    pruned = prune_verify_scratch_dirs(prune_target)
+    if pruned:
+        print(f"\nPruned {len(pruned)} temporary verify-* scratch item(s) from {prune_target}: {', '.join(pruned)}")
 
 
 if __name__ == "__main__":

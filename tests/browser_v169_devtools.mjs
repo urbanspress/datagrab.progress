@@ -4,6 +4,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { pruneVerifyScratchDirs } from "./helpers/dist-cleanup.js";
 
 const packageDir = resolve(process.argv[2] || "dist/v1.6.9-devtools");
 const temp = await mkdtemp(resolve("dist/browser-v169-devtools-"));
@@ -27,6 +28,7 @@ const host = spawn(join(packageDir, "datagrabd-windows-amd64.exe"), [
 ], { stdio: "ignore", windowsHide: true });
 let chrome;
 let socket;
+let passed = false;
 try {
   const session = await until("isolated DataGrab session", async () => {
     try { return JSON.parse(await readFile(sessionPath, "utf8")); }
@@ -444,11 +446,15 @@ try {
     });
   });
   if (checks.length) throw new AggregateError(checks, "DataGrab 1.6.9 rendered verification failed.");
+  passed = true;
 } finally {
   socket?.close();
   chrome?.kill();
   host.kill();
   await rm(temp, { recursive: true, force: true }).catch(() => {});
+  if (passed) {
+    await pruneVerifyScratchDirs(resolve("dist"));
+  }
 }
 
 async function until(description, check) {

@@ -7,7 +7,9 @@ import (
 	"math"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -51,29 +53,49 @@ type TargetSpec struct {
 
 // ColumnMeta describes table/query column metadata.
 type ColumnMeta struct {
-	Name       string `json:"name"`
-	Type       string `json:"type"`
-	Nullable   bool   `json:"nullable"`
-	PrimaryKey bool   `json:"primary_key"`
-	DefaultVal string `json:"default_val,omitempty"`
+	Name               string `json:"name"`
+	Type               string `json:"type"`
+	Nullable           bool   `json:"nullable"`
+	PrimaryKey         bool   `json:"primary_key"`
+	DefaultVal         string `json:"default_val,omitempty"`
+	ComputedExpression string `json:"computed_expression,omitempty"`
+	Generated          string `json:"generated,omitempty"`
+	Identity           string `json:"identity,omitempty"`
 }
 
 // ForeignKeyMeta describes a table foreign key relationship.
 type ForeignKeyMeta struct {
-	Column    string `json:"column"`
-	RefSchema string `json:"ref_schema,omitempty"`
-	RefTable  string `json:"ref_table"`
-	RefColumn string `json:"ref_column"`
+	Column     string `json:"column"`
+	RefSchema  string `json:"ref_schema,omitempty"`
+	RefTable   string `json:"ref_table"`
+	RefColumn  string `json:"ref_column"`
+	Constraint string `json:"constraint,omitempty"`
+	Position   int    `json:"-"`
+}
+
+type IncomingForeignKey struct {
+	Schema string `json:"schema"`
+	Table  string `json:"table"`
+	ForeignKeyMeta
+}
+
+type KeyMeta struct {
+	Name    string   `json:"name,omitempty"`
+	Columns []string `json:"columns"`
 }
 
 // TableSchema holds schema metadata and exact ADR-025c base-10 row count.
 type TableSchema struct {
-	Name        string           `json:"name"`
-	Schema      string           `json:"schema"`
-	RowCount    string           `json:"row_count"`
-	Columns     []ColumnMeta     `json:"columns"`
-	Indexes     []string         `json:"indexes"`
-	ForeignKeys []ForeignKeyMeta `json:"foreign_keys"`
+	Name              string               `json:"name"`
+	Schema            string               `json:"schema"`
+	RowCount          string               `json:"row_count"`
+	Columns           []ColumnMeta         `json:"columns"`
+	Indexes           []string             `json:"indexes"`
+	ForeignKeys       []ForeignKeyMeta     `json:"foreign_keys"`
+	IncomingKeys      []IncomingForeignKey `json:"incoming_foreign_keys,omitempty"`
+	PrimaryKey        *KeyMeta             `json:"primary_key,omitempty"`
+	UniqueConstraints []KeyMeta            `json:"unique_constraints,omitempty"`
+	CreateSQL         string               `json:"create_sql,omitempty"`
 }
 
 // RowsRequest configures bounded, parameterized pagination, sorting, and filtering.
@@ -82,6 +104,7 @@ type RowsRequest struct {
 	Table     string     `json:"table"`
 	Page      string     `json:"page"`
 	Limit     string     `json:"limit"`
+	Preview   bool       `json:"preview,omitempty"` // First page only, without counting the table.
 	SortCol   string     `json:"sort_col,omitempty"`
 	SortDir   string     `json:"sort_dir,omitempty"`
 	FilterCol string     `json:"filter_col,omitempty"`
@@ -129,6 +152,9 @@ func NewManager(workspaceRoot string, approvals *groxybridge.ApprovalManager, re
 // SetConnections attaches an encrypted state-dir ConnectionStore for saved profile resolution.
 func (m *Manager) SetConnections(cs *ConnectionStore) {
 	m.connections = cs
+	if cs != nil {
+		m.tunnels.hostKeysDir = filepath.Join(cs.stateDir, "ssh-host-keys")
+	}
 }
 
 // Connections returns the attached encrypted ConnectionStore (may be nil in unit fixtures).
@@ -167,19 +193,28 @@ func (m *Manager) CloseAll() {
 
 // GetSchema discovers tables, columns, indexes, foreign keys, and exact row counts.
 func (m *Manager) GetSchema(ctx context.Context, target TargetSpec) (map[string]any, error) {
-	var err error
-	target, err = m.resolveTargetSecrets(target)
+	target, err := m.resolveTargetSecrets(target)
 	if err != nil {
 		return nil, err
 	}
+	return m.inspectSchema(ctx, target, false)
+}
+
+func (m *Manager) inspectSchema(ctx context.Context, target TargetSpec, fresh bool) (map[string]any, error) {
 	if normalizeEngine(target.Engine) == "sqlite-bridge" {
 		return m.remoteSQLiteSchema(ctx, target)
 	}
-	db, engine, label, err := m.openTarget(target)
+	acquire := m.acquireBrowseTarget
+	if fresh {
+		acquire = func(target TargetSpec) (*sql.DB, string, string, func(), error) {
+			return m.openBrowseTarget(target, m.tunnels.activeTunnel(target.TunnelID))
+		}
+	}
+	db, engine, label, release, err := acquire(target)
 	if err != nil {
 		return nil, err
 	}
-	defer db.Close()
+	defer release()
 
 	timeout := queryTimeout
 	if engine == "postgres" || engine == "mariadb" {
@@ -196,7 +231,12 @@ func (m *Manager) GetSchema(ctx context.Context, target TargetSpec) (map[string]
 		if engine == "postgres" {
 			schema = firstNonEmpty(target.SchemaName, "public")
 		}
-		catalog, err = inspectNetworkCatalog(qCtx, db, engine, schema)
+		for attempt := 0; ; attempt++ {
+			catalog, err = inspectNetworkCatalog(qCtx, db, engine, schema)
+			if !canRetryBrowse(qCtx, engine, attempt, err) {
+				break
+			}
+		}
 	}
 	if err != nil {
 		return nil, security.NewError(security.CodeDeskE101, 500, "database schema inspection failed", err)
@@ -224,7 +264,7 @@ func (m *Manager) BrowseRows(ctx context.Context, req RowsRequest) (map[string]a
 	if err != nil {
 		return nil, err
 	}
-	if normalizeEngine(req.Target.Engine) == "sqlite-bridge" {
+	if normalizeEngine(req.Target.Engine) == "sqlite-bridge" && !req.Preview {
 		return m.remoteSQLiteRows(ctx, req)
 	}
 	if err := validateIdentifier(req.Table); err != nil {
@@ -239,11 +279,18 @@ func (m *Manager) BrowseRows(ctx context.Context, req RowsRequest) (map[string]a
 		return nil, err
 	}
 
-	db, engine, _, err := m.openTarget(req.Target)
+	if req.Preview {
+		if page != 1 || strings.TrimSpace(req.SortCol) != "" || strings.TrimSpace(req.FilterCol) != "" {
+			return nil, security.NewError(security.CodeDeskE101, 400, "preview requires the first unfiltered and unsorted page", nil)
+		}
+		return m.previewRows(ctx, req.Target, req.Table, limit)
+	}
+
+	db, engine, _, release, err := m.acquireBrowseTarget(req.Target)
 	if err != nil {
 		return nil, err
 	}
-	defer db.Close()
+	defer release()
 
 	tableIdent := quoteIdent(engine, req.Table)
 	if engine == "postgres" {
@@ -282,10 +329,19 @@ func (m *Manager) BrowseRows(ctx context.Context, req RowsRequest) (map[string]a
 	qCtx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 
+	for attempt := 0; ; attempt++ {
+		result, err := browsePage(qCtx, db, engine, req.Table, page, limit, tableIdent, whereClause, orderClause, args)
+		if !canRetryBrowse(qCtx, engine, attempt, err) {
+			return result, err
+		}
+	}
+}
+
+func browsePage(qCtx context.Context, db *sql.DB, engine, table string, page, limit int, tableIdent, whereClause, orderClause string, args []any) (map[string]any, error) {
 	q := db.QueryContext
 	qRow := db.QueryRowContext
 	if engine != "sqlite" {
-		tx, err := db.BeginTx(qCtx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+		tx, err := beginBrowseTransaction(qCtx, db, engine)
 		if err != nil {
 			return nil, security.NewError(security.CodeDeskE502, 502, "database read-only session is unavailable", err)
 		}
@@ -327,7 +383,7 @@ func (m *Manager) BrowseRows(ctx context.Context, req RowsRequest) (map[string]a
 	return map[string]any{
 		"ok":          true,
 		"engine":      engine,
-		"table":       req.Table,
+		"table":       table,
 		"page":        strconv.Itoa(page),
 		"limit":       strconv.Itoa(limit),
 		"total_rows":  strconv.FormatInt(totalCount, 10),
@@ -337,8 +393,17 @@ func (m *Manager) BrowseRows(ctx context.Context, req RowsRequest) (map[string]a
 	}, nil
 }
 
-// RunReadOnlyQuery validates strict read-only SQL (403 DESK-E406 on writes/DDL/multi-statements) and returns <= 100 rows.
+// RunReadOnlyQuery validates strict read-only SQL and returns at most 100 rows.
 func (m *Manager) RunReadOnlyQuery(ctx context.Context, target TargetSpec, rawSQL string) (map[string]any, error) {
+	return m.runReadOnlyQuery(ctx, target, rawSQL, MaxRowsPerPage)
+}
+
+// RunReadOnlyQueryUnlimited retains the read-only session and timeout and returns the full result.
+func (m *Manager) RunReadOnlyQueryUnlimited(ctx context.Context, target TargetSpec, rawSQL string) (map[string]any, error) {
+	return m.runReadOnlyQuery(ctx, target, rawSQL, 0)
+}
+
+func (m *Manager) runReadOnlyQuery(ctx context.Context, target TargetSpec, rawSQL string, maxRows int) (map[string]any, error) {
 	var err error
 	target, err = m.resolveTargetSecrets(target)
 	if err != nil {
@@ -372,11 +437,11 @@ func (m *Manager) RunReadOnlyQuery(ctx context.Context, target TargetSpec, rawSQ
 	}
 	defer rows.Close()
 
-	cols, rowMaps, err := scanExactRows(rows, MaxRowsPerPage)
+	cols, rowMaps, err := scanExactRows(rows, maxRows)
 	if err != nil {
 		return nil, err
 	}
-	truncated := len(rowMaps) == MaxRowsPerPage
+	truncated := maxRows > 0 && len(rowMaps) == maxRows
 
 	return map[string]any{
 		"ok":        true,
@@ -395,6 +460,10 @@ func (m *Manager) openTarget(target TargetSpec) (*sql.DB, string, string, error)
 }
 
 func (m *Manager) openTargetOnTunnel(target TargetSpec, tunnel *managedTunnel) (*sql.DB, string, string, error) {
+	return m.openDatabase(target, tunnel, false)
+}
+
+func (m *Manager) openDatabase(target TargetSpec, tunnel *managedTunnel, browse bool) (*sql.DB, string, string, error) {
 	if strings.TrimSpace(target.DirectHost) != "" {
 		return nil, "", "", security.NewError(security.CodeDeskE501, 422, "direct public database hosts are forbidden; use an active 127.0.0.1 SSH tunnel or confined SQLite file (DESK-E501)", nil)
 	}
@@ -436,8 +505,9 @@ func (m *Manager) openTargetOnTunnel(target TargetSpec, tunnel *managedTunnel) (
 		if err != nil {
 			return nil, "", "", security.NewError(security.CodeDeskE101, 500, "failed initializing PostgreSQL tunnel client", err)
 		}
-		if tunnel.sshClient != nil {
-			config.DialFunc = m.tunnels.pinDial(tunnel)
+		config.DialFunc = m.tunnels.pinDial(tunnel)
+		if browse {
+			config.RuntimeParams["default_transaction_read_only"] = "on"
 		}
 		db := stdlib.OpenDB(*config)
 		return db, "postgres", fmt.Sprintf("%s@%s/%s", firstNonEmpty(target.DBUser, "postgres"), tunnel.view.LocalBindAddr, firstNonEmpty(target.DBName, "postgres")), nil
@@ -456,12 +526,13 @@ func (m *Manager) openTargetOnTunnel(target TargetSpec, tunnel *managedTunnel) (
 		cfg.Addr = tunnel.view.LocalBindAddr
 		cfg.DBName = target.DBName
 		cfg.Timeout = queryTimeout
-		if tunnel.sshClient != nil {
-			cfg.DialFunc = m.tunnels.pinDial(tunnel)
-		}
+		cfg.DialFunc = m.tunnels.pinDial(tunnel)
 		connector, err := mysql.NewConnector(cfg)
 		if err != nil {
 			return nil, "", "", security.NewError(security.CodeDeskE101, 500, "failed initializing MariaDB tunnel client", err)
+		}
+		if browse {
+			connector = readOnlyMariaConnector{connector}
 		}
 		return sql.OpenDB(connector), "mariadb", fmt.Sprintf("%s@%s/%s", target.DBUser, tunnel.view.LocalBindAddr, target.DBName), nil
 
@@ -505,39 +576,54 @@ func ValidateReadOnlySQL(rawSQL string) (string, error) {
 }
 
 func inspectSQLiteSchema(ctx context.Context, db *sql.DB) ([]TableSchema, error) {
-	tRows, err := db.QueryContext(ctx, "SELECT name FROM sqlite_master WHERE type='table' AND substr(name,1,7) != 'sqlite_' ORDER BY name")
+	tRows, err := db.QueryContext(ctx, "SELECT name, sql FROM sqlite_master WHERE type='table' AND substr(name,1,7) != 'sqlite_' ORDER BY name")
 	if err != nil {
 		return nil, err
 	}
-	var names []string
+	var tables []TableSchema
 	for tRows.Next() {
-		var name string
-		if sErr := tRows.Scan(&name); sErr == nil && validateIdentifier(name) == nil {
-			names = append(names, name)
+		var table TableSchema
+		if sErr := tRows.Scan(&table.Name, &table.CreateSQL); sErr == nil && validateIdentifier(table.Name) == nil {
+			tables = append(tables, table)
 		}
 	}
 	_ = tRows.Close()
 
-	out := make([]TableSchema, 0, len(names))
-	for _, tName := range names {
+	out := make([]TableSchema, 0, len(tables))
+	for _, source := range tables {
+		tName := source.Name
 		quoted := quoteIdent("sqlite", tName)
 		var count int64
-		_ = db.QueryRowContext(ctx, fmt.Sprintf("SELECT COUNT(*) FROM %s", quoted)).Scan(&count)
+		if err := db.QueryRowContext(ctx, fmt.Sprintf("SELECT COUNT(*) FROM %s", quoted)).Scan(&count); err != nil {
+			return nil, err
+		}
 
 		cols := make([]ColumnMeta, 0)
-		cRows, cErr := db.QueryContext(ctx, fmt.Sprintf("PRAGMA table_info(%s)", quoted))
+		pkColumns := make(map[int]string)
+		cRows, cErr := db.QueryContext(ctx, fmt.Sprintf("PRAGMA table_xinfo(%s)", quoted))
 		if cErr == nil {
 			for cRows.Next() {
-				var cid, notNull, pk int
+				var cid, notNull, pk, hidden int
 				var cName, cType string
 				var dflt sql.NullString
-				if cRows.Scan(&cid, &cName, &cType, &notNull, &dflt, &pk) == nil {
+				if cRows.Scan(&cid, &cName, &cType, &notNull, &dflt, &pk, &hidden) == nil && hidden != 1 {
+					if pk > 0 {
+						pkColumns[pk] = cName
+					}
+					var generated string
+					switch hidden {
+					case 2:
+						generated = "virtual"
+					case 3:
+						generated = "stored"
+					}
 					cols = append(cols, ColumnMeta{
 						Name:       cName,
 						Type:       cType,
 						Nullable:   notNull == 0,
 						PrimaryKey: pk > 0,
 						DefaultVal: dflt.String,
+						Generated:  generated,
 					})
 				}
 			}
@@ -545,13 +631,20 @@ func inspectSQLiteSchema(ctx context.Context, db *sql.DB) ([]TableSchema, error)
 		}
 
 		idxs := make([]string, 0)
-		iRows, iErr := db.QueryContext(ctx, fmt.Sprintf("PRAGMA index_list(%s)", quoted))
+		var uniqueKeys []KeyMeta
+		iRows, iErr := db.QueryContext(ctx, `SELECT i.name, c.name FROM pragma_index_list(?) i
+			LEFT JOIN pragma_index_info(i.name) c ON i.origin='u' ORDER BY i.seq, c.seqno`, tName)
 		if iErr == nil {
 			for iRows.Next() {
-				var seq, unique, partial int
-				var iName, origin string
-				if iRows.Scan(&seq, &iName, &unique, &origin, &partial) == nil {
-					idxs = append(idxs, iName)
+				var index string
+				var column sql.NullString
+				if iRows.Scan(&index, &column) == nil {
+					if len(idxs) == 0 || idxs[len(idxs)-1] != index {
+						idxs = append(idxs, index)
+					}
+					if column.Valid {
+						appendUniqueColumn(&uniqueKeys, index, column.String)
+					}
 				}
 			}
 			_ = iRows.Close()
@@ -562,26 +655,55 @@ func inspectSQLiteSchema(ctx context.Context, db *sql.DB) ([]TableSchema, error)
 		if fErr == nil {
 			for fRows.Next() {
 				var id, seq int
-				var refTable, fromCol, toCol, onUpd, onDel, match string
+				var refTable, fromCol, onUpd, onDel, match string
+				var toCol sql.NullString
 				if fRows.Scan(&id, &seq, &refTable, &fromCol, &toCol, &onUpd, &onDel, &match) == nil {
 					fks = append(fks, ForeignKeyMeta{
 						Column:    fromCol,
 						RefTable:  refTable,
-						RefColumn: toCol,
+						RefColumn: toCol.String,
+						Position:  seq,
 					})
 				}
 			}
 			_ = fRows.Close()
 		}
 
+		var primaryKey *KeyMeta
+		if len(pkColumns) > 0 {
+			positions := make([]int, 0, len(pkColumns))
+			for position := range pkColumns {
+				positions = append(positions, position)
+			}
+			sort.Ints(positions)
+			primaryKey = &KeyMeta{}
+			for _, position := range positions {
+				primaryKey.Columns = append(primaryKey.Columns, pkColumns[position])
+			}
+		}
 		out = append(out, TableSchema{
-			Name:        tName,
-			Schema:      "main",
-			RowCount:    strconv.FormatInt(count, 10),
-			Columns:     cols,
-			Indexes:     idxs,
-			ForeignKeys: fks,
+			Name:              tName,
+			Schema:            "main",
+			RowCount:          strconv.FormatInt(count, 10),
+			Columns:           cols,
+			Indexes:           idxs,
+			ForeignKeys:       fks,
+			PrimaryKey:        primaryKey,
+			UniqueConstraints: uniqueKeys,
+			CreateSQL:         source.CreateSQL,
 		})
+	}
+	byName := make(map[string]*KeyMeta, len(out))
+	for _, table := range out {
+		byName[table.Name] = table.PrimaryKey
+	}
+	for _, table := range out {
+		for i := range table.ForeignKeys {
+			key := &table.ForeignKeys[i]
+			if primary := byName[key.RefTable]; key.RefColumn == "" && primary != nil && key.Position < len(primary.Columns) {
+				key.RefColumn = primary.Columns[key.Position]
+			}
+		}
 	}
 	return out, nil
 }
@@ -603,7 +725,7 @@ func scanExactRows(rows *sql.Rows, maxRows int) ([]ColumnMeta, []map[string]any,
 
 	result := make([]map[string]any, 0)
 	for rows.Next() {
-		if len(result) >= maxRows {
+		if maxRows > 0 && len(result) >= maxRows {
 			break
 		}
 		dest := make([]any, len(cols))

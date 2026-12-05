@@ -82,7 +82,7 @@ func (m *Manager) networkWriteTunnel(target TargetSpec) (*managedTunnel, error) 
 		return nil, unsupportedNetworkScope()
 	}
 	tun := m.tunnels.activeTunnel(target.TunnelID)
-	if tun == nil || tun.view.Engine != engine || tun.sshClient == nil {
+	if tun == nil || tun.view.Engine != engine || tun.sshClient.Load() == nil {
 		return nil, security.NewError(security.CodeDeskE405, 403, "network writes require an active, authenticated SSH tunnel", nil)
 	}
 	return tun, nil

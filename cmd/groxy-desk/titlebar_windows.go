@@ -16,6 +16,7 @@ const (
 	wsMaximizeBox  = 0x00010000
 	wsSysMenu      = 0x00080000
 	wsClipChildren = 0x02000000
+	wsMaximize     = 0x01000000
 	wsPopup        = 0x80000000
 	workbenchStyle = wsPopup | wsThickFrame | wsMinimizeBox | wsMaximizeBox | wsSysMenu | wsClipChildren
 
@@ -31,8 +32,12 @@ const (
 	scMaximize      = 0xf030
 	scClose         = 0xf060
 	scRestore       = 0xf120
+	swRestore       = 9
+	swpNoSize       = 0x0001
+	swpNoMove       = 0x0002
 	swpNoZOrder     = 0x0004
 	swpNoActivate   = 0x0010
+	swpFrameChanged = 0x0020
 	titleBarHeight  = 32
 )
 
@@ -48,6 +53,10 @@ var (
 	procMonitorFromWindow            = user32.NewProc("MonitorFromWindow")
 	procGetMonitorInfoW              = user32.NewProc("GetMonitorInfoW")
 	procAdjustWindowRectExForDpi     = user32.NewProc("AdjustWindowRectExForDpi")
+	procGetWindowPlacement           = user32.NewProc("GetWindowPlacement")
+	procSetWindowPlacement           = user32.NewProc("SetWindowPlacement")
+	procGetWindowLongW               = user32.NewProc("GetWindowLongW")
+	procSetWindowLongW               = user32.NewProc("SetWindowLongW")
 )
 
 type windowMinMaxInfo struct {
@@ -60,11 +69,17 @@ type monitorInfo struct {
 	flags         uint32
 }
 
-func setWorkbenchMaxBounds(hwnd uintptr, info *windowMinMaxInfo) {
+func windowMonitorBounds(hwnd uintptr) (monitorInfo, bool) {
 	const monitorDefaultToNearest = 2
 	monitor, _, _ := procMonitorFromWindow.Call(hwnd, monitorDefaultToNearest)
 	bounds := monitorInfo{size: uint32(unsafe.Sizeof(monitorInfo{}))}
-	if ok, _, _ := procGetMonitorInfoW.Call(monitor, uintptr(unsafe.Pointer(&bounds))); ok == 0 {
+	ok, _, _ := procGetMonitorInfoW.Call(monitor, uintptr(unsafe.Pointer(&bounds)))
+	return bounds, ok != 0
+}
+
+func setWorkbenchMaxBounds(hwnd uintptr, info *windowMinMaxInfo) {
+	bounds, ok := windowMonitorBounds(hwnd)
+	if !ok {
 		return
 	}
 	dpi, _, _ := procGetDpiForWindow.Call(hwnd)
@@ -76,6 +91,52 @@ func setWorkbenchMaxBounds(hwnd uintptr, info *windowMinMaxInfo) {
 	info.maxSize = point{bounds.work.right - bounds.work.left + frame.right - frame.left, bounds.work.bottom - bounds.work.top + frame.bottom - frame.top}
 }
 
+type windowPlacement struct {
+	length, flags, show uint32
+	min, max            point
+	normal              clientRect
+}
+
+type fullscreenState struct {
+	placement windowPlacement
+	style     uintptr
+}
+
+// toggleFullscreen preserves the normal or maximized placement across F11.
+func toggleFullscreen(hwnd uintptr, saved **fullscreenState) {
+	styleIndex := int32(-16) // GWL_STYLE
+	const frameFlags = swpNoZOrder | swpNoActivate | swpFrameChanged
+	if state := *saved; state != nil {
+		*saved = nil
+		procSetWindowLongW.Call(hwnd, uintptr(styleIndex), state.style)
+		// A saved SW_SHOWMAXIMIZED now performs a fresh maximize, using
+		// WM_GETMINMAXINFO to fit the client to the monitor's work area.
+		// Restore the bounds before repainting the normal frame.
+		procSetWindowPlacement.Call(hwnd, uintptr(unsafe.Pointer(&state.placement)))
+		procSetWindowPos.Call(hwnd, 0, 0, 0, 0, 0, frameFlags|swpNoSize|swpNoMove)
+		return
+	}
+	bounds, ok := windowMonitorBounds(hwnd)
+	if !ok {
+		return
+	}
+	style, _, _ := procGetWindowLongW.Call(hwnd, uintptr(styleIndex))
+	state := &fullscreenState{placement: windowPlacement{length: uint32(unsafe.Sizeof(windowPlacement{}))}, style: style &^ wsMaximize}
+	if ok, _, _ := procGetWindowPlacement.Call(hwnd, uintptr(unsafe.Pointer(&state.placement))); ok == 0 {
+		return
+	}
+	*saved = state
+	// Leave the maximized state before resizing. Otherwise Win32 can keep
+	// the fullscreen rectangle when asked to maximize an already zoomed window.
+	if state.placement.show == swShowMaximized {
+		procShowWindow.Call(hwnd, swRestore)
+	}
+	procSetWindowLongW.Call(hwnd, uintptr(styleIndex), state.style&^(wsThickFrame|wsMaximizeBox))
+	rect := bounds.monitor
+	procSetWindowPos.Call(hwnd, 0, uintptr(rect.left), uintptr(rect.top),
+		uintptr(rect.right-rect.left), uintptr(rect.bottom-rect.top), frameFlags)
+}
+
 func enableWorkbenchTitleBar(settings *edge.ICoreWebViewSettings) error {
 	// ICoreWebView2Settings9 extends Settings8. The setter follows the getter
 	// in the inherited WebView2 vtable.
@@ -85,7 +146,7 @@ func enableWorkbenchTitleBar(settings *edge.ICoreWebViewSettings) error {
 	base := *(**[3]uintptr)(unsafe.Pointer(settings))
 	hr, _, _ := syscall.SyscallN(base[0], uintptr(unsafe.Pointer(settings)), uintptr(unsafe.Pointer(&iid)), uintptr(unsafe.Pointer(&extended)))
 	if int32(hr) < 0 || extended == nil {
-		return errors.New("WebView2 runtime does not support the Groxy Desk title bar")
+		return errors.New("WebView2 runtime does not support the DataGrab title bar")
 	}
 	vtable := *(**[putIsNonClientRegionSupportEnabled + 1]uintptr)(extended)
 	defer syscall.SyscallN(vtable[2], uintptr(extended))

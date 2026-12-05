@@ -41,8 +41,27 @@ func ExactOrigin(u *url.URL) (string, error) {
 }
 
 type ServiceOrigin struct {
-	base *url.URL
-	key  string
+	base       *url.URL
+	key        string
+	publicOnly bool
+}
+
+// PublicImageOrigin constrains image imports to standard public web origins.
+// The transport pins a validated address while retaining normal TLS verification.
+func PublicImageOrigin(u *url.URL) (ServiceOrigin, error) {
+	key, err := ExactOrigin(u)
+	if err != nil {
+		return ServiceOrigin{}, err
+	}
+	base, _ := url.Parse(key)
+	if (base.Scheme == "https" && base.Port() != "443") ||
+		(base.Scheme == "http" && base.Port() != "80") {
+		return ServiceOrigin{}, NewError(CodeGrabE402, 403, "use a standard HTTP or HTTPS port", nil)
+	}
+	if ip, err := netip.ParseAddr(base.Hostname()); err == nil && !serviceAddressAllowed(ip, false) {
+		return ServiceOrigin{}, NewError(CodeGrabE402, 403, "the image URL must use a public address", nil)
+	}
+	return ServiceOrigin{base: base, key: key, publicOnly: true}, nil
 }
 
 func ParseServiceOrigin(raw string, allowLocalWorker bool) (ServiceOrigin, error) {
@@ -89,7 +108,7 @@ func (o ServiceOrigin) Transport() *http.Transport {
 				return nil, fmt.Errorf("service DNS resolution failed")
 			}
 			for _, ip := range ips {
-				if !serviceAddressAllowed(ip, o.base.Scheme == "http") {
+				if !serviceAddressAllowed(ip, !o.publicOnly && o.base.Scheme == "http") {
 					return nil, NewError(CodeGrabE402, 403, "service DNS resolved to a disallowed address", nil)
 				}
 			}

@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>DataGrab v1.6.8 — Walkthrough & Architecture Guide</title>
+  <style>
+    @page {
+      size: Letter;
+      margin: 0.7in 0.75in;
+    }
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      color: #0f172a;
+      background: #ffffff;
+      line-height: 1.55;
+      font-size: 10.5pt;
+      margin: 0;
+    }
+    header {
+      border-bottom: 3px solid #2563eb;
+      padding-bottom: 12px;
+      margin-bottom: 18px;
+    }
+    h1 {
+      margin: 0 0 6px 0;
+      font-size: 20pt;
+      color: #0f172a;
+    }
+    h2 {
+      font-size: 13pt;
+      color: #1d4ed8;
+      margin: 18px 0 8px 0;
+      border-bottom: 1px solid #e2e8f0;
+      padding-bottom: 4px;
+    }
+    h3 {
+      font-size: 11pt;
+      color: #1e293b;
+      margin: 12px 0 4px 0;
+    }
+    p, li {
+      color: #334155;
+    }
+    code, pre {
+      font-family: Consolas, "Cascadia Mono", monospace;
+      background: #f1f5f9;
+      border: 1px solid #e2e8f0;
+      border-radius: 4px;
+      color: #0f172a;
+    }
+    code {
+      padding: 1px 5px;
+      font-size: 9.2pt;
+    }
+    pre {
+      padding: 10px 12px;
+      font-size: 8.8pt;
+      overflow-x: auto;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 10px 0 14px 0;
+      font-size: 9.2pt;
+    }
+    th, td {
+      border: 1px solid #cbd5e1;
+      padding: 6px 8px;
+      text-align: left;
+      vertical-align: top;
+    }
+    th {
+      background: #f8fafc;
+      color: #0f172a;
+    }
+    section {
+      page-break-inside: avoid;
+    }
+    footer {
+      margin-top: 22px;
+      border-top: 1px solid #cbd5e1;
+      padding-top: 8px;
+      font-size: 9pt;
+      color: #475569;
+    }
+    .candidate-guide { line-height: 1.4; }
+    .candidate-guide header { padding-bottom: 8px; margin-bottom: 12px; }
+    .candidate-guide h2 { margin: 12px 0 6px; }
+    .candidate-guide p, .candidate-guide ol { margin: 7px 0; }
+    .candidate-guide code { white-space: nowrap; }
+    .candidate-guide footer { margin-top: 14px; }
+  </style>
+</head>
+<body class="candidate-guide">
+
+  <header>
+    <h1>DataGrab v1.6.8</h1>
+    <p>Database Studio, table tabs, and the Windows workbench</p>
+  </header>
+  <main>
+    <section>
+      <h2>Install and open DataGrab</h2>
+      <p>Run <code>DataGrab-Setup-1.6.8.exe</code>. Choose DataGrab 1.6.8 from the Start menu or select the optional desktop shortcut during setup. Earlier DataGrab windows can stay open. After each install or reinstall, the next launch opens the guided walkthrough. Finish or dismiss it to mark it complete.</p>
+    </section>
+    <section>
+      <h2>Find your workspace</h2>
+      <p>The title bar opens Code Studio, Browser &amp; Radar, Grex Builder, and Fleet. Drag the blank space in the title bar to move the window. Database Studio opens by default. Return to it using Data Grid View in the Database menu. The left rail opens Settings and Uploads. Toggle Columns from the spreadsheet toolbar.</p>
+      <p>Open On startup in Settings to set the default workspace, table, and zoom. Themes shows a thumbnail for each palette. Exports &amp; Imports sets workspace folders, and Uploads stores images you can apply as table icons.</p><p>Click the fullscreen button beside zoom or press <code>F11</code> to enter or leave fullscreen. Replay the walkthrough from Help.</p><p>Fresh profiles start in Obsidian Teal. The window and taskbar icons follow the active theme.</p>
+    </section>
+    <section>
+      <h2>Connect and browse tables</h2>
+      <p>Click Connections beside Help, or click the account button at the bottom of the left rail. Choose a saved profile, or use General and SSH Tunnel to enter a new one. Save stores the profile. Saved Connections stays at the top while you scroll. Click Save(N), where N is the number of fields you changed, then check Confirm saving changes to save them together. Click a picker field or its arrow to see options. Use the eye inside the database password field to show or hide the password.</p>
+      <p>Expand Tables in the schema pane and choose a table. Use its tab to return to it or × to close it. Drag an open table tab to reorder it. Export sits beside New Row. Choose Google Sheets or Google Docs to copy the current results and open the editor in your default browser, then paste the results. Click Re-dock to return a detached table to the main window. SQL opens its own query editors.</p>
+    </section>
+    <section>
+      <h2>Review changes and recover</h2>
+      <p>Select a cell or click Save to open the inspector. Review the proposed change and approve it when ready. The verified snapshot supports rollback. Switching connections clears the previous table tabs and their pending edits.</p>
+    </section>
+  </main>
+
+  <footer>
+    <p>DataGrab v1.6.8 | Windows desktop walkthrough</p>
+  </footer>
+</body>
+</html>

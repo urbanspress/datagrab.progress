@@ -23,6 +23,7 @@ func (s *Server) registerV030Routes(mux *http.ServeMux) {
 	// Loopback SSH DB Tunnels & Visual DB Explorer endpoints
 	mux.Handle("GET /api/db/connections", s.authCSRF(http.HandlerFunc(s.handleDBConnectionsList)))
 	mux.Handle("POST /api/db/connections", s.authCSRF(http.HandlerFunc(s.handleDBConnectionsSave)))
+	mux.Handle("POST /api/db/connections/connect", contextJSONAction(s, http.StatusOK, s.dbStudio.ConnectAndSave))
 	mux.Handle("DELETE /api/db/connections", s.authCSRF(http.HandlerFunc(s.handleDBConnectionsDelete)))
 	mux.Handle("GET /api/db/tunnels", s.authCSRF(http.HandlerFunc(s.handleDBTunnels)))
 	mux.Handle("POST /api/db/tunnel", s.authCSRF(http.HandlerFunc(s.handleDBTunnelOpen)))
@@ -251,10 +252,14 @@ func (s *Server) handleDBRows(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDBQuery(w http.ResponseWriter, r *http.Request) {
 	type queryReq struct {
-		Target dbstudio.TargetSpec `json:"target"`
-		SQL    string              `json:"sql"`
+		Target        dbstudio.TargetSpec `json:"target"`
+		SQL           string              `json:"sql"`
+		UnlimitedRows bool                `json:"unlimited_rows"`
 	}
 	handleJSONAction(s, w, r, func(req queryReq) (map[string]any, error) {
+		if req.UnlimitedRows {
+			return s.dbStudio.RunReadOnlyQueryUnlimited(r.Context(), req.Target, req.SQL)
+		}
 		return s.dbStudio.RunReadOnlyQuery(r.Context(), req.Target, req.SQL)
 	})
 }

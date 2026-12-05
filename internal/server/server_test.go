@@ -30,7 +30,7 @@ func setupTestServer(t *testing.T) (*Server, string, string) {
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Workspace Initial View Page</title>
-  <meta name="description" content="Initial workspace HTML file verified by server tests for Groxy AI snapshot safety." />
+  <meta name="description" content="Initial workspace HTML file verified by server tests for Grex AI snapshot safety." />
   <link rel="canonical" href="http://127.0.0.1:9490/" />
 </head>
 <body>
@@ -49,7 +49,7 @@ func setupTestServer(t *testing.T) (*Server, string, string) {
 
 	viewsFS := fstest.MapFS{
 		"workbench.grab.html": &fstest.MapFile{
-			Data: []byte(`<!DOCTYPE html><html lang="en" data-grex-theme="{initial_theme}"><head><title>Groxy Desk</title></head><body><main><h1>Desk</h1></main><script type="module" src="/public/desk/workbench.js"></script></body></html>`),
+			Data: []byte(`<!DOCTYPE html><html lang="en" data-grex-theme="{initial_theme}" data-desk-startup-workspace="{initial_startup_workspace}" data-desk-specific-workspace="{initial_specific_workspace}" data-desk-last-workspace="{initial_last_workspace}" data-desk-startup-table="{initial_startup_table}"><head><title>DataGrab</title></head><body><main><h1>Desk</h1></main><script type="module" src="/public/desk/workbench.js"></script></body></html>`),
 		},
 	}
 	publicFS := fstest.MapFS{
@@ -62,6 +62,7 @@ func setupTestServer(t *testing.T) (*Server, string, string) {
 		ListenAddr:    "127.0.0.1:0",
 		WorkspaceRoot: wsDir,
 		StateDir:      stateDir,
+		UploadsDir:    t.TempDir(),
 		ViewsFS:       viewsFS,
 		PublicFS:      publicFS,
 	})
@@ -181,6 +182,75 @@ func TestHTTPConfinementAndThemePersistence(t *testing.T) {
 	_, _, indexHTML := doAPIReq(t, http.MethodGet, sess.URL+"/", "", "", nil)
 	if !strings.Contains(indexHTML, `data-grex-theme="dark"`) {
 		t.Fatalf("expected SSR dark theme attribute in index HTML, got %s", indexHTML)
+	}
+}
+
+func TestZoomPreferenceRoundTripsAcrossTheWorkbenchRange(t *testing.T) {
+	srv, _, _ := setupTestServer(t)
+	sess := srv.Session()
+	url := sess.URL + "/api/preferences/zoom"
+	readZoom := func(want int) {
+		t.Helper()
+		r, body, _ := doAPIReq(t, http.MethodGet, url, sess.BearerToken, sess.CSRFToken, nil)
+		if r.StatusCode != http.StatusOK || body["zoom"] != float64(want) {
+			t.Fatalf("expected stored zoom %d, got %d %v", want, r.StatusCode, body)
+		}
+	}
+	readZoom(100)
+	for _, percent := range []int{25, 124, 200} {
+		r, body, _ := doAPIReq(t, http.MethodPost, url, sess.BearerToken, sess.CSRFToken, map[string]int{"zoom": percent})
+		if r.StatusCode != http.StatusOK {
+			t.Fatalf("save zoom %d: got %d %v", percent, r.StatusCode, body)
+		}
+		readZoom(percent)
+	}
+	for _, percent := range []int{24, 201} {
+		r, body, _ := doAPIReq(t, http.MethodPost, url, sess.BearerToken, sess.CSRFToken, map[string]int{"zoom": percent})
+		if r.StatusCode != http.StatusBadRequest {
+			t.Fatalf("expected rejection for zoom %d, got %d %v", percent, r.StatusCode, body)
+		}
+		readZoom(200)
+	}
+}
+
+func TestStartupPreferencesKeepTheSavedAndLastWorkspacesSeparate(t *testing.T) {
+	srv, _, _ := setupTestServer(t)
+	sess := srv.Session()
+	url := sess.URL + "/api/preferences/startup"
+	_, _, initialHTML := doAPIReq(t, http.MethodGet, sess.URL+"/", "", "", nil)
+	if !strings.Contains(initialHTML, `data-desk-startup-workspace="database"`) ||
+		!strings.Contains(initialHTML, `data-desk-specific-workspace="database"`) {
+		t.Fatal("fresh workbench did not default to Database Studio")
+	}
+	post := func(csrf string, fields map[string]any, wantStatus int) {
+		t.Helper()
+		response, _, body := doAPIReq(t, http.MethodPost, url, sess.BearerToken, csrf, fields)
+		if response.StatusCode != wantStatus {
+			t.Fatalf("POST startup: HTTP %d, want %d: %s", response.StatusCode, wantStatus, body)
+		}
+	}
+	post("bad-token", map[string]any{"workspace": "fleet"}, http.StatusForbidden)
+	post(sess.CSRFToken, map[string]any{"workspace": "fleet", "specific": "fleet", "table": "users"}, http.StatusOK)
+	post(sess.CSRFToken, map[string]any{"last": "grex"}, http.StatusOK)
+	post(sess.CSRFToken, map[string]any{"workspace": `"><script>`}, http.StatusBadRequest)
+	post(sess.CSRFToken, map[string]any{"table": true}, http.StatusBadRequest)
+	_, _, html := doAPIReq(t, http.MethodGet, sess.URL+"/", "", "", nil)
+	for _, attr := range []string{`data-desk-startup-workspace="fleet"`, `data-desk-specific-workspace="fleet"`, `data-desk-last-workspace="grex"`, `data-desk-startup-table="&#34;users&#34;"`} {
+		if !strings.Contains(html, attr) {
+			t.Errorf("workbench missing %s", attr)
+		}
+	}
+	post(sess.CSRFToken, map[string]any{"workspace": "last", "table": nil}, http.StatusOK)
+	_, _, html = doAPIReq(t, http.MethodGet, sess.URL+"/", "", "", nil)
+	if !strings.Contains(html, `data-desk-startup-workspace="last"`) || !strings.Contains(html, `data-desk-last-workspace="grex"`) ||
+		!strings.Contains(html, `data-desk-startup-table="null"`) {
+		t.Fatal("workbench did not retain the last workspace and reset the startup table")
+	}
+	post(sess.CSRFToken, map[string]any{"workspace": "database", "specific": "database"}, http.StatusOK)
+	_, _, html = doAPIReq(t, http.MethodGet, sess.URL+"/", "", "", nil)
+	if !strings.Contains(html, `data-desk-startup-workspace="database"`) ||
+		!strings.Contains(html, `data-desk-specific-workspace="database"`) {
+		t.Fatal("workbench did not save Database Studio as the specific workspace")
 	}
 }
 

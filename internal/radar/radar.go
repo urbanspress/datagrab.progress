@@ -1,6 +1,8 @@
 package radar
 
 import (
+	"groxy-desk/internal/deskenv"
+
 	"bytes"
 	"context"
 	"encoding/json"
@@ -139,11 +141,11 @@ type Manager struct {
 }
 
 func NewManager(approvals *groxybridge.ApprovalManager, state string) *Manager {
-	local := os.Getenv("GROXY_DESK_ALLOW_LOCAL_SERVICES") == "1"
+	local := deskenv.Get("ALLOW_LOCAL_SERVICES") == "1"
 	return &Manager{
 		approvals: approvals,
-		research:  configuredService(os.Getenv("GROXY_DESK_RADAR_ORIGIN"), os.Getenv("GROXY_DESK_RADAR_BEARER"), local),
-		cms:       configuredService(os.Getenv("GROXY_DESK_CMS_ORIGIN"), os.Getenv("GROXY_DESK_CMS_MCP_BEARER"), local),
+		research:  configuredService(deskenv.Get("RADAR_ORIGIN"), deskenv.Get("RADAR_BEARER"), local),
+		cms:       configuredService(deskenv.Get("CMS_ORIGIN"), deskenv.Get("CMS_MCP_BEARER"), local),
 		ledgerDir: filepath.Join(state, "radar-drafts"),
 		plans:     make(map[string]researchPlan), receipts: make(map[string]receipt),
 	}

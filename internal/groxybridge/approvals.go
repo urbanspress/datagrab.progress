@@ -226,16 +226,12 @@ func (m *ApprovalManager) persistSnapshotLocked(rec SnapshotRecord, content []by
 	if err != nil {
 		return security.NewError(security.CodeDeskE101, 500, "failed to serialize snapshot metadata", err)
 	}
-	write := os.WriteFile
-	if strings.HasPrefix(rec.SnapshotID, "snap_db_") {
-		write = writeFileAtomic
-	}
 	if rec.Existed {
-		if err := write(dataPath, content, 0o600); err != nil {
+		if err := security.WriteFileAtomic(dataPath, content, 0o600); err != nil {
 			return security.NewError(security.CodeDeskE101, 500, "failed to write snapshot backup bytes", err)
 		}
 	}
-	if err := write(metaPath, metaBytes, 0o600); err != nil {
+	if err := security.WriteFileAtomic(metaPath, metaBytes, 0o600); err != nil {
 		return security.NewError(security.CodeDeskE101, 500, "failed to write snapshot metadata", err)
 	}
 	return nil
@@ -493,7 +489,7 @@ func (m *ApprovalManager) ApplyMutationForAction(workspaceRoot, expectedAction s
 		return ApplyResult{}, security.NewError(security.CodeDeskE101, 500, "failed to prepare target parent directory", err)
 	}
 
-	if err := writeFileAtomic(absTarget, []byte(finalContent), 0o644); err != nil {
+	if err := security.WriteFileAtomic(absTarget, []byte(finalContent), 0o644); err != nil {
 		return ApplyResult{}, security.NewError(security.CodeDeskE101, 500, "failed to write approved file mutation", err)
 	}
 
@@ -520,6 +516,7 @@ func (m *ApprovalManager) ApplyMutationForAction(workspaceRoot, expectedAction s
 func (m *ApprovalManager) ListSnapshots() []SnapshotRecord {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	_ = m.loadExistingSnapshots()
 
 	out := make([]SnapshotRecord, 0, len(m.snapshots))
 	for _, snap := range m.snapshots {
@@ -542,6 +539,7 @@ func (m *ApprovalManager) RestoreSnapshot(workspaceRoot, snapshotID string) (Res
 	}
 
 	m.mu.Lock()
+	_ = m.loadExistingSnapshots()
 	snapPtr, ok := m.snapshots[id]
 	if !ok {
 		m.mu.Unlock()
@@ -601,7 +599,7 @@ func (m *ApprovalManager) RestoreSnapshot(workspaceRoot, snapshotID string) (Res
 		if err := os.MkdirAll(filepath.Dir(absTarget), 0o755); err != nil {
 			return RestoreResult{}, security.NewError(security.CodeDeskE101, 500, "failed to prepare restore directory", err)
 		}
-		if err := writeFileAtomic(absTarget, origBytes, 0o644); err != nil {
+		if err := security.WriteFileAtomic(absTarget, origBytes, 0o644); err != nil {
 			return RestoreResult{}, security.NewError(security.CodeDeskE101, 500, "failed to restore snapshot bytes", err)
 		}
 		verifyBytes, err := os.ReadFile(absTarget)
@@ -640,6 +638,14 @@ func (m *ApprovalManager) RestoreSnapshot(workspaceRoot, snapshotID string) (Res
 func (m *ApprovalManager) dbSnapshot(id, target string) (SnapshotRecord, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if strings.HasPrefix(id, "snap_db_") && validSnapshotIDPattern.MatchString(id) {
+		if raw, err := os.ReadFile(filepath.Join(m.snapshotDir, id+".json")); err == nil {
+			var latest SnapshotRecord
+			if json.Unmarshal(raw, &latest) == nil && latest.SnapshotID == id {
+				m.snapshots[id] = &latest
+			}
+		}
+	}
 	record, ok := m.snapshots[id]
 	if !ok || !strings.HasPrefix(id, "snap_db_") || !record.Virtual || record.TargetPath != target {
 		return SnapshotRecord{}, security.NewError(security.CodeDeskE403, 403, "database snapshot does not match the approved target", nil)
@@ -663,7 +669,7 @@ func (m *ApprovalManager) WriteDBOutcome(id, target, baseline string) error {
 	if _, err := m.dbSnapshot(id, target); err != nil {
 		return err
 	}
-	return writeFileAtomic(filepath.Join(m.snapshotDir, id+".after"), []byte(baseline), 0o600)
+	return security.WriteFileAtomic(filepath.Join(m.snapshotDir, id+".after"), []byte(baseline), 0o600)
 }
 
 func (m *ApprovalManager) ReadDBOutcome(id, target string) (string, error) {
@@ -693,7 +699,7 @@ func (m *ApprovalManager) RecordDBRestore(id, target, digest string, force bool)
 	if err != nil {
 		return err
 	}
-	if err := writeFileAtomic(filepath.Join(m.snapshotDir, id+".json"), data, 0o600); err != nil {
+	if err := security.WriteFileAtomic(filepath.Join(m.snapshotDir, id+".json"), data, 0o600); err != nil {
 		return err
 	}
 	m.snapshots[id] = &record
@@ -708,39 +714,4 @@ func normalizeTarget(target string) string {
 		return "."
 	}
 	return cleaned
-}
-
-func writeFileAtomic(dest string, content []byte, perm os.FileMode) error {
-	dir := filepath.Dir(dest)
-	tmp, err := os.CreateTemp(dir, ".groxy-desk-tmp-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpName)
-		}
-	}()
-	if _, err := tmp.Write(content); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(perm); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpName, dest); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
 }

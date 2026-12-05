@@ -116,16 +116,16 @@ type DNAValidationResult struct {
 
 // HardenedContainerSpec encodes the mandatory Step 5 --read-only container contract.
 type HardenedContainerSpec struct {
-	Image            string `json:"image"`
-	ReadOnlyRootFS   bool   `json:"read_only"`
-	DropAllCaps      bool   `json:"cap_drop_all"`
-	NoNewPrivileges  bool   `json:"no_new_privileges"`
-	RunAsUser        string `json:"user"`
-	DataStoreBind    string `json:"data_store_bind"`
-	AppPort          string `json:"app_port"`
-	DrainTimeoutSec  string `json:"drain_timeout_sec"`
-	ReadyEndpoint    string `json:"ready_endpoint"`
-	HealthEndpoint   string `json:"health_endpoint"`
+	Image           string `json:"image"`
+	ReadOnlyRootFS  bool   `json:"read_only"`
+	DropAllCaps     bool   `json:"cap_drop_all"`
+	NoNewPrivileges bool   `json:"no_new_privileges"`
+	RunAsUser       string `json:"user"`
+	DataStoreBind   string `json:"data_store_bind"`
+	AppPort         string `json:"app_port"`
+	DrainTimeoutSec string `json:"drain_timeout_sec"`
+	ReadyEndpoint   string `json:"ready_endpoint"`
+	HealthEndpoint  string `json:"health_endpoint"`
 }
 
 // DeployPlanRequest requests a GROXY-SAFE-001 deployment plan + Pre-Deploy Snapshot.
@@ -147,17 +147,17 @@ type DeployPlanRequest struct {
 
 // DeployPlanResult holds the captured snap_deploy_* ID and target-bound approval_token.
 type DeployPlanResult struct {
-	OK            bool                      `json:"ok"`
-	NodeID        string                    `json:"node_id"`
-	AppName       string                    `json:"app_name"`
-	TargetKey     string                    `json:"target_key"`
-	ApprovalToken string                    `json:"approval_token"`
+	OK            bool                       `json:"ok"`
+	NodeID        string                     `json:"node_id"`
+	AppName       string                     `json:"app_name"`
+	TargetKey     string                     `json:"target_key"`
+	ApprovalToken string                     `json:"approval_token"`
 	Snapshot      groxybridge.SnapshotRecord `json:"snapshot"`
-	ContainerSpec HardenedContainerSpec     `json:"container_spec"`
-	LockVerified  bool                      `json:"lock_verified"`
-	DNAChecked    bool                      `json:"dna_checked"`
-	MigrationPath string                    `json:"migration_path,omitempty"`
-	PlainSummary  string                    `json:"plain_summary"`
+	ContainerSpec HardenedContainerSpec      `json:"container_spec"`
+	LockVerified  bool                       `json:"lock_verified"`
+	DNAChecked    bool                       `json:"dna_checked"`
+	MigrationPath string                     `json:"migration_path,omitempty"`
+	PlainSummary  string                     `json:"plain_summary"`
 }
 
 // DeployApplyRequest consumes a single-use approval_token to execute the planned deployment.
@@ -401,13 +401,13 @@ func (m *Manager) VerifyAndSaveNode(ctx context.Context, req UpsertNodeRequest) 
 	}
 
 	return map[string]any{
-		"ok":                 true,
-		"node":               m.toPublicView(node, masterKey),
-		"ssh_pin_verified":   true,
-		"daemon_health":      daemonHealth,
-		"grabman_doctor":     doctorRes,
-		"encrypted_at_rest":  true,
-		"public_admin_port":  false,
+		"ok":                true,
+		"node":              m.toPublicView(node, masterKey),
+		"ssh_pin_verified":  true,
+		"daemon_health":     daemonHealth,
+		"grabman_doctor":    doctorRes,
+		"encrypted_at_rest": true,
+		"public_admin_port": false,
 	}, nil
 }
 
@@ -823,11 +823,11 @@ func (m *Manager) ApplyDeploy(ctx context.Context, req DeployApplyRequest) (map[
 
 	if daemonDispatched {
 		rolloutBody := map[string]any{
-			"workspace":         m.workspaceRoot,
-			"app_name":          appName,
+			"workspace":          m.workspaceRoot,
+			"app_name":           appName,
 			"candidate_site_dna": req.SiteDNARaw,
-			"migration_file":    req.MigrationFile,
-			"require_lockfile":  req.RequireLockfile,
+			"migration_file":     req.MigrationFile,
+			"require_lockfile":   req.RequireLockfile,
 		}
 		rMap, rCode, rErr := m.callDaemonJSON(ctx, http.MethodPost, strings.TrimRight(ctrlURL, "/")+"/v1/rollout", bearer, rolloutBody)
 		if rErr != nil || rCode >= 400 {
@@ -932,19 +932,27 @@ func (m *Manager) getNode(id string) (NodeProfile, bool) {
 	return n, ok
 }
 
+func (m *Manager) Refresh() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.loadNodes()
+}
+
 func (m *Manager) loadNodes() error {
 	path := filepath.Join(m.stateDir, nodesFileName)
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
+			clear(m.nodes)
 			return nil
 		}
 		return err
 	}
 	var list []NodeProfile
 	if err := json.Unmarshal(raw, &list); err != nil {
-		return nil
+		return err
 	}
+	clear(m.nodes)
 	for _, n := range list {
 		if n.NodeID != "" {
 			m.nodes[n.NodeID] = n
@@ -962,12 +970,8 @@ func (m *Manager) saveNodesLocked() error {
 	if err != nil {
 		return err
 	}
-	tmp := filepath.Join(m.stateDir, nodesFileName+".tmp")
 	dest := filepath.Join(m.stateDir, nodesFileName)
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, dest)
+	return security.WriteFileAtomic(dest, raw, 0o600)
 }
 
 func stringField(m map[string]any, k string) string {

@@ -23,7 +23,9 @@ func TestPinnedMaintenanceLock(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = client.Close() })
-		return &managedTunnel{sshClient: client}
+		tunnel := &managedTunnel{}
+		tunnel.sshClient.Store(client)
+		return tunnel
 	}
 	first := networkScope{engine: "postgres", database: "fixture", schema: "public", tunnel: dial("first")}
 	second := networkScope{engine: "postgres", database: "fixture", schema: "other", tunnel: dial("second")}

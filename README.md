@@ -1,13 +1,16 @@
-# Groxy Desk
+# DataGrab
 
 ![Built with GRAB v1.1.0](docs/badges/built-with-grab.svg)
 ![Powered by Grex JS v1.0.0](docs/badges/powered-by-grex-js.svg)
-![GRAB Ecosystem Step 6 — Groxy Desk](docs/badges/ecosystem-step-6.svg)
+![GRAB Ecosystem Step 6 — DataGrab](docs/badges/ecosystem-step-6.svg)
 ![Release v1.5.0](docs/badges/release-v1.5.0.svg)
 
-**Groxy Desk** is the native desktop vibe-coding IDE, local `Grisp` (`grab.exe`) multi-worker supervisor, `grabman v1.0.0` workspace manager, Unified **`Groxy AI`** Adaptive Reasoning studio, and Step 5 Fleet / DB Explorer / DNS / Author Workbench for **Step 6 of the Post-1.0 GRAB Ecosystem**.
+**DataGrab** is the native desktop vibe-coding IDE, local `Grisp` (`grab.exe`) multi-worker supervisor, `grabman v1.0.0` workspace manager, Unified **`Grex AI`** Adaptive Reasoning studio, and Step 5 Fleet / DB Explorer / DNS / Author Workbench for **Step 6 of the Post-1.0 GRAB Ecosystem**.
 
-- **Current release** `v1.5.0` brings the menus, Command Search, theme toggle, and window controls into one Windows title bar. Background tools run without console windows. See the [changelog](CHANGELOG.md), [roadmap](docs/ROADMAP.md), and [walkthrough](docs/releases/pdf/Groxy-Desk-v1.5.0-Guide.pdf).
+DataGrab accepts `GREX_DESK_` settings for the local daemon, browser origins, Radar and CMS connections, tool locations and master key. Existing `GROXY_DESK_` names remain supported. Keep the existing master key value when migrating encrypted profiles.
+
+- **Local release candidate** `v1.6.0` introduces the DataGrab name, a connection drawer, table tabs, and six themes. Start with the [DataGrab walkthrough](docs/releases/pdf/DataGrab-v1.6.0-Guide.pdf), [release notes](docs/releases/pdf/DataGrab-v1.6.0-RELEASE-NOTES.md), and [roadmap](docs/ROADMAP.md).
+- **Published release** `v1.5.0` is available under the Groxy Desk name. See the [changelog](CHANGELOG.md).
 - **Built Strictly Upon Frozen Baselines:** `GRAB v1.1.0`, `Grex JS v1.0.0`, `GrabLab CMS v1.0.1`, `Grex Theme Builder v1.0.0`, `Groxy AI v1.0.0`, `grabman v1.0.0`, `Grabtaculous v1.1.0`, and `Gashboard v1.0.0` (with optional `Groxy AI v1.8.0` Bestseller Radar & `GrabLab CMS v1.4.0`/`v1.5.0` draft handoff).
 
 ---
@@ -24,7 +27,7 @@
 - **Five Coordinated IDE Chrome & Studio Layers (`Pure Grex JS v1.0.0`, `divCount === 0`, `innerHTMLWriteCount === 0`):**
   - **`32px` Top IDE Menu & Command Bar (`#desk-header`):** Application `<nav role="menubar">` (`File`, `Edit`, `View`, `Database`, `Browser`, `Tools`, `Help`), centered `#desk-command-search` (`Ctrl+K`), workspace badge, `#desk-host-status-badge` (`#desk-connection-badge`), and `#desk-theme-toggle`.
   - **`48px` Far-Left Vertical Activity Icon Rail (`#desk-activity-rail`):** Crisp `grab-ide-icons` SVG navigation buttons via Pure Grex JS `Icon` (`#desk-tab-code`, `#desk-tab-database`, `#desk-tab-browser`, `#desk-tab-grex`, `#desk-tab-fleet`, `#desk-action-settings`, `#desk-action-shortcuts`) with WAI-ARIA keyboard navigation and `#studio=database|browser|code` + `sessionStorage` persistence.
-  - **Locked Main Stage (`.desk-stage-locked`):** Database Studio (`240px` `#desk-db-sidebar` with `#desk-db-object-filter`, `28px`-row `.desk-grid-table` with `tabular-nums`, `280px` `#desk-db-inspector`), Browser & Radar (`50/50` split pane), and Code & Grex Studio (3-pane workbench with Coolify-density Server & Fleet tools and Unified `Groxy AI`).
+  - **Locked Main Stage (`.desk-stage-locked`):** Database Studio (`240px` `#desk-db-sidebar` with `#desk-db-object-filter`, `28px`-row `.desk-grid-table` with `tabular-nums`, `280px` `#desk-db-inspector`), Browser & Radar (`50/50` split pane), and Code & Grex Studio (3-pane workbench with Coolify-density Server & Fleet tools and Unified `Grex AI`).
   - **`24px` Pinned Bottom IDE Status Bar (`#desk-status-bar`):** Live `#desk-status-db`, `#desk-status-ssh`, `#desk-status-safety`, `#desk-status-grisp`, and `#desk-status-adr025c`.
 
 ## Key Features (`v1.2.0` — 3-Tab Dedicated Workspace Studio)
@@ -65,8 +68,8 @@
    - Run, monitor (`/_health` & `/_ready`), `grab check`-preflight atomic-reload, inspect secret-redacted logs for, and cleanly shut down up to 8 concurrent GRAB projects from one screen.
 3. **Built-In `grabman v1.0.0` Workspace Manager:**
    - Scaffold apps (`app`, `cms-stack`, `ai-stack`) behind single-use approval tokens, run `grabman doctor`, verify lockfiles (`grabman solve --verify`), and check canonical `.grab` + `.grab.html` parity in one click.
-4. **Unified `Groxy AI` + Adaptive Reasoning Router (`GROXY-SAFE-001`):**
-   - Single permanent assistant identity (`Groxy AI`) with **zero model-switching dropdowns**.
+4. **Unified `Grex AI` + Adaptive Reasoning Router (`GROXY-SAFE-001`):**
+   - Single permanent assistant identity (`Grex AI`) with **zero model-switching dropdowns**.
    - Routes quick inspections and 22-rule WCAG/SEO/DOM/Link scorecard audits to the `fast` instant path, and gates code/template mutations on the `deep` path behind Plan -> Pre-Mutation SHA-256 Snapshot -> single-use target-bound `approval_token` (`403`/`409`) -> 1-click Snapshot Rollback.
 5. **Pure `Grex JS v1.0.0` Zero-`<div>` Light & Dark UI:**
    - Vendored byte-identical `grex.js` + `grex.elements.json` (`divCount === 0`, `innerHTMLWriteCount === 0`, zero `eval()`/`new Function()`, 100% WCAG AA Light/Dark `>= 4.5:1` contrast, exact `ADR-025c` base-10 wire strings).
@@ -77,7 +80,7 @@
 
 ```powershell
 # Install on Windows via Branded Inno Setup 6 Installer (.exe only, never .msi)
-.\dist\Groxy-Desk-Setup-1.5.0.exe
+.\dist\DataGrab-Setup-1.6.0.exe
 
 # Launch headless smoke verification
 go run ./cmd/groxy-desk --smoke-test --addr 127.0.0.1:0
@@ -86,8 +89,8 @@ go run ./cmd/groxy-desk --smoke-test --addr 127.0.0.1:0
 go run ./cmd/groxy-desk --workspace C:\path\to\project
 
 # Or launch pre-built static release binaries (dist/)
-.\dist\groxy-desk-windows-amd64.exe --workspace C:\path\to\project
-.\dist\groxy-deskd-windows-amd64.exe --addr 127.0.0.1:9490 --workspace C:\path\to\project
+.\dist\datagrab-windows-amd64.exe --workspace C:\path\to\project
+.\dist\datagrabd-windows-amd64.exe --addr 127.0.0.1:9490 --workspace C:\path\to\project
 ```
 
 ---
@@ -100,8 +103,8 @@ go build ./...
 go vet ./...
 go test -count=1 ./...
 govulncheck ./...
-C:\Development\GRAB\dist\grab-windows-amd64.exe check src/desk.grab views/workbench.grab.html
-C:\Development\GRAB\dist\grab-windows-amd64.exe format src/desk.grab
+C:\Development\grab.progress\dist\grab-windows-amd64.exe check src/desk.grab views/workbench.grab.html
+C:\Development\grab.progress\dist\grab-windows-amd64.exe format src/desk.grab
 
 # Gate 2: Pure Grex JS v1.0.0 DOM, WCAG AA, ADR-025c & Unified Groxy AI checks
 node --test tests/*.test.js
@@ -110,5 +113,5 @@ node --test tests/*.test.js
 python tests/integration_e2e.py
 
 # Build dist binaries, PDF walkthrough guide, Inno Setup installer, bundle zip, and SHA256SUMS.txt
-python scripts/package_release.py --version 1.5.0 --grabman-bin dist/grabman-v1.0.0.exe
+python scripts/package_release.py --version 1.6.0
 ```

@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/hex"
 	"flag"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -14,10 +16,12 @@ import (
 	"groxy-desk/internal/server"
 )
 
+const desktopListenAddr = "127.0.0.1:0"
+
 func main() {
-	addr := flag.String("addr", server.DefaultListenAddr, "Loopback-only HTTP listen address (e.g. 127.0.0.1:9490)")
+	addr := flag.String("addr", desktopListenAddr, "Loopback-only HTTP listen address (port 0 selects a free port)")
 	workspaceDir := flag.String("workspace", ".", "Workspace root directory to confine file and Grisp operations")
-	stateDir := flag.String("state-dir", "", "Directory for snapshots, WebView2 profile, and theme preferences outside workspace")
+	stateDir := flag.String("state-dir", "", "Shared host directory for snapshots and preferences outside workspace")
 	grabBin := flag.String("grab-bin", "", "Optional explicit path to GRAB v1.1.0 binary")
 	grabmanBin := flag.String("grabman-bin", "", "Optional explicit path to grabman v1.0.0 binary")
 	ollamaURL := flag.String("ollama-url", "", "Optional loopback Ollama HTTP URL (fails closed DESK-E503 if unreachable)")
@@ -41,22 +45,23 @@ func runDesktop(addr, workspaceDir, stateDir, grabBin, grabmanBin, ollamaURL str
 		return err
 	}
 
+	cacheRoot, err := os.UserCacheDir()
+	if err != nil {
+		return fmt.Errorf("resolve desktop cache: %w", err)
+	}
+	desktopRoot := filepath.Join(cacheRoot, "groxy-desk")
 	cleanState := strings.TrimSpace(stateDir)
 	if cleanState == "" {
-		cacheRoot, cacheErr := os.UserCacheDir()
-		if cacheErr != nil || strings.TrimSpace(cacheRoot) == "" {
-			tmpDir, tmpErr := os.MkdirTemp("", "groxy-desk-desktop-*")
-			if tmpErr != nil {
-				return tmpErr
-			}
-			cleanState = tmpDir
-		} else {
-			cleanState = filepath.Join(cacheRoot, "groxy-desk", "desktop-state")
-		}
+		cleanState = filepath.Join(desktopRoot, "host-state")
+	}
+	cleanState, err = filepath.Abs(cleanState)
+	if err != nil {
+		return err
 	}
 
-	srv, err := server.New(server.Config{
+	cfg := server.Config{
 		ListenAddr:    addr,
+		Desktop:       !smokeTest,
 		WorkspaceRoot: workspaceDir,
 		StateDir:      cleanState,
 		GrabBin:       grabBin,
@@ -64,7 +69,18 @@ func runDesktop(addr, workspaceDir, stateDir, grabBin, grabmanBin, ollamaURL str
 		OllamaURL:     ollamaURL,
 		ViewsFS:       viewsFS,
 		PublicFS:      publicFS,
-	})
+	}
+	var installDir string
+	if !smokeTest {
+		cfg.UploadsDir = filepath.Join(desktopRoot, "uploads")
+		cfg.BrowseFolder = browseDesktopFolder
+		cfg.BrowseSSHKey = browseDesktopSSHKey
+		if executable, err := os.Executable(); err == nil {
+			installDir = filepath.Dir(executable)
+			cfg.InstallStamp = readInstallStamp(installDir)
+		}
+	}
+	srv, err := server.New(cfg)
 	if err != nil {
 		return err
 	}
@@ -94,5 +110,35 @@ func runDesktop(addr, workspaceDir, stateDir, grabBin, grabmanBin, ollamaURL str
 		return nil
 	}
 
-	return launchWebViewWindow(sess, cleanState, workspaceDir, debug)
+	profileDir, err := prepareDesktopProfile(desktopRoot)
+	if err != nil {
+		return err
+	}
+	if err := refreshInstalledShellIcons(installDir, desktopRoot, cfg.InstallStamp); err != nil {
+		log.Printf("refresh DataGrab shortcut icons: %v", err)
+	}
+	newWindow := func() error {
+		args := []string{"--addr=" + desktopListenAddr, "--workspace=" + workspaceDir, "--state-dir=" + cleanState,
+			"--grab-bin=" + grabBin, "--grabman-bin=" + grabmanBin, "--ollama-url=" + ollamaURL}
+		if debug {
+			args = append(args, "--debug")
+		}
+		return spawnDesktopWindow(args)
+	}
+	return launchWebViewWindow(sess, profileDir, workspaceDir, debug, newWindow)
+}
+
+func readInstallStamp(installDir string) string {
+	raw, err := os.ReadFile(filepath.Join(installDir, "install_stamp.txt"))
+	if err != nil {
+		return ""
+	}
+	stamp := strings.ToLower(strings.TrimSpace(string(raw)))
+	if len(stamp) != 32 {
+		return ""
+	}
+	if _, err := hex.DecodeString(stamp); err != nil {
+		return ""
+	}
+	return stamp
 }

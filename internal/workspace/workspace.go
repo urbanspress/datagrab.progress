@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"groxy-desk/internal/deskenv"
 	"groxy-desk/internal/deskexec"
 	"groxy-desk/internal/security"
 )
@@ -108,8 +109,8 @@ func (m *Manager) GrabmanBinary() string {
 
 // ResolveGrabBinary locates GRAB v1.1.0 executable via explicit flag, env, PATH, side-by-side bundle, or standard paths.
 func ResolveGrabBinary(explicit string) string {
-	return resolveToolBinary(explicit, "GROXY_DESK_GRAB_BIN", "GRAB_BIN", []string{"grab", "grab.exe"}, append(bundledBinFallbacks("grab"),
-		`C:\Development\GRAB\dist\grab-windows-amd64.exe`,
+	return resolveToolBinary(explicit, "GRAB_BIN", []string{"grab", "grab.exe"}, append(bundledBinFallbacks("grab"),
+		`C:\Development\grab.progress\dist\grab-windows-amd64.exe`,
 		`C:\Program Files\GRAB\grab.exe`,
 		filepath.Join(userHomeDir(), "go", "bin", exeName("grab")),
 	))
@@ -117,8 +118,8 @@ func ResolveGrabBinary(explicit string) string {
 
 // ResolveGrabmanBinary locates grabman v1.0.0 executable via explicit flag, env, PATH, side-by-side bundle, or standard paths.
 func ResolveGrabmanBinary(explicit string) string {
-	return resolveToolBinary(explicit, "GROXY_DESK_GRABMAN_BIN", "GRABMAN_BIN", []string{"grabman", "grabman.exe"}, append(bundledBinFallbacks("grabman"),
-		`C:\Development\grabman\dist\grabman-windows-amd64.exe`,
+	return resolveToolBinary(explicit, "GRABMAN_BIN", []string{"grabman", "grabman.exe"}, append(bundledBinFallbacks("grabman"),
+		`C:\Development\grabman.progress\dist\grabman-windows-amd64.exe`,
 		`C:\Program Files\GRAB\grabman.exe`,
 		filepath.Join(userHomeDir(), "go", "bin", exeName("grabman")),
 	))
@@ -135,16 +136,19 @@ func bundledBinFallbacks(base string) []string {
 		)
 	}
 	if localAppData := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localAppData != "" {
-		out = append(out, filepath.Join(localAppData, "Groxy Desk", "bin", name))
+		out = append(out,
+			filepath.Join(localAppData, "DataGrab", "bin", name),
+			filepath.Join(localAppData, "Groxy Desk", "bin", name),
+		)
 	}
 	return out
 }
 
-func resolveToolBinary(explicit, envPrimary, envSecondary string, names, fallbacks []string) string {
+func resolveToolBinary(explicit, envName string, names, fallbacks []string) string {
 	candidates := []string{
 		strings.TrimSpace(explicit),
-		strings.TrimSpace(os.Getenv(envPrimary)),
-		strings.TrimSpace(os.Getenv(envSecondary)),
+		strings.TrimSpace(deskenv.Get(envName)),
+		strings.TrimSpace(os.Getenv(envName)),
 	}
 	for _, c := range candidates {
 		if c != "" {

@@ -1,13 +1,13 @@
 /**
- * Unified Groxy AI Default Agent & Automatic Adaptive Reasoning Sidebar.
- * Strict Invariant: Groxy AI is the permanent sole identity — ZERO model-switching dropdowns!
+ * Unified Grex AI Default Agent & Automatic Adaptive Reasoning Sidebar.
+ * Strict Invariant: Grex AI is the permanent sole identity — ZERO model-switching dropdowns!
  */
 import { signal } from "../grex/grex.js";
 
 export function createGroxySidebarNode(store, actions) {
   const promptText = store.groxyPrompt;
   const groxyStatus = signal(
-    "Groxy AI ready (Adaptive Reasoning: Fast & Deep gated workflows)."
+    "Grex AI ready (Adaptive Reasoning: Fast & Deep gated workflows)."
   );
 
   async function submitPrompt(customPrompt = null) {
@@ -19,7 +19,7 @@ export function createGroxySidebarNode(store, actions) {
       return;
     }
     try {
-      groxyStatus.set("Groxy AI analyzing request...");
+      groxyStatus.set("Grex AI analyzing request...");
       await actions.askGroxy({
         prompt,
         target_path: store.activePath.peek() || "",
@@ -78,11 +78,11 @@ export function createGroxySidebarNode(store, actions) {
     id: "desk-groxy-sidebar",
     attrs: { id: "desk-groxy-sidebar" },
     className: "desk-panel",
-    props: { label: "Unified Groxy AI Co-Pilot" },
+    props: { label: "Unified Grex AI Co-Pilot" },
     children: [
       {
         type: "Heading",
-        props: { level: 2, text: "Groxy AI" },
+        props: { level: 2, text: "Grex AI" },
       },
       {
         type: "Stack",
@@ -95,7 +95,7 @@ export function createGroxySidebarNode(store, actions) {
             id: "desk-groxy-identity-badge",
             attrs: { id: "desk-groxy-identity-badge" },
             className: "desk-badge desk-badge-success",
-            props: { text: "Unified Identity: Groxy AI" },
+            props: { text: "Unified Identity: Grex AI" },
           },
           {
             type: "Text",
@@ -156,7 +156,7 @@ export function createGroxySidebarNode(store, actions) {
                 className: "desk-btn-primary",
                 props: {
                   type: "button",
-                  text: "Let Groxy Boost This (Deep)",
+                  text: "Let Grex AI Boost This (Deep)",
                   onClick: async () => {
                     if (typeof actions.proposeBoost !== "function") return;
                     const target = String(store.activePath.peek() || "views/workbench.grab.html");
@@ -197,7 +197,7 @@ export function createGroxySidebarNode(store, actions) {
                 props: {
                   type: "textarea",
                   name: "prompt",
-                  label: "Ask Groxy AI in plain English",
+                  label: "Ask Grex AI in plain English",
                   placeholder:
                     "e.g. Audit current view OR Fix wrapper elements safely with snapshot...",
                   value: promptText,
@@ -208,7 +208,7 @@ export function createGroxySidebarNode(store, actions) {
                 id: "desk-groxy-submit-btn",
                 attrs: { id: "desk-groxy-submit-btn" },
                 className: "desk-btn-primary",
-                props: { type: "submit", text: "Ask Groxy AI" },
+                props: { type: "submit", text: "Ask Grex AI" },
               },
             ],
           },
@@ -243,7 +243,7 @@ export function createGroxySidebarNode(store, actions) {
               text: () => {
                 const resp = store.groxyResponse.get();
                 if (!resp) {
-                  return "Ask Groxy AI to view 22-rule scorecards or gated mutation plans.";
+                  return "Ask Grex AI to view 22-rule scorecards or gated mutation plans.";
                 }
                 if (resp.audit) {
                   return `Score ${resp.audit.score}/100 (Grade ${resp.audit.grade}, PublishSafe=${resp.audit.publish_safe}, divCount=${resp.audit.div_count})`;

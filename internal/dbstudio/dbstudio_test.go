@@ -29,6 +29,9 @@ func genSSHFingerprints(t *testing.T) (string, string) {
 func TestTunnelPoolLimitsPinningAndTCPForwarding(t *testing.T) {
 	redactor := security.NewSecretRedactor()
 	tm := NewTunnelManager(redactor)
+	// Use ephemeral loopback ports (127.0.0.1:0) so concurrent DataGrab instances
+	// holding 15432-15439 on Windows never block the 8-tunnel capacity test.
+	tm.ephemeralPorts = true
 	defer tm.CloseAll()
 
 	fpA, fpB := genSSHFingerprints(t)

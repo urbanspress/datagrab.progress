@@ -1,0 +1,10 @@
+# DataGrab testing
+
+## Windows theme and icon verification
+
+**Default Theme & Taskbar Icon Parity Gate.** Whenever `DEFAULT_INSTALL_THEME` changes, regenerate the embedded `.ico` and `.syso` from the palette’s accent before compiling the launcher. Apply both active-theme `HICON` sizes with `WM_SETICON` during `WM_CREATE` and on theme switches. Automated tests must verify pixel-color parity between the configured default and the compiled icon at every size.
+
+1. Run `node --test tests/*.test.js` and `go test -count=1 ./...`. Verify that a fresh workbench uses the configured palette before mounting, the Go host returns the same palette and colors, and previously saved selections still load.
+2. Run `python scripts/package_release.py` on Windows, then run `python -m unittest discover -s tests -p test_release_icon.py` and `go test -count=1 ./cmd/groxy-desk -run TestReleaseIconMatchesDefaultPalette`. The Go test compares the generated ICO, the `.syso` and the launcher’s `IDI_ICON1` at 16, 24, 32, 48, 64 and 256 px. Set `DATAGRAB_TEST_RELEASE_EXE` to verify the packaged launcher directly. Set `GROXY_DESK_TEST_WEBVIEW2=1` and run `TestNativeWebView2Isolation` to check both live icons at startup and after a theme switch.
+3. Install into a disposable Windows environment with a clean DataGrab profile and enable the Desktop shortcut. Check that the Desktop and Start menu shortcuts point to resource index `0` of the installed palette-and-digest ICO and use the launcher’s AppUserModelID. Launch from Start and compare the taskbar button and window icons with the workbench accent. Select a different theme, compare the live icons again, and relaunch to verify the saved selection. Repeat after reinstall to cover the installer and per-user first-run shell refresh without restarting Explorer.
+4. Toggle fullscreen from both normal and maximized state and check the window edges and workbench background for white frames during entry and exit. Repeat with reduced motion enabled and verify that the original placement returns.

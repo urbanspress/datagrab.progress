@@ -15,7 +15,7 @@ func findTestGrabBinary(t *testing.T) string {
 	t.Helper()
 	candidates := []string{
 		os.Getenv("GRAB_BIN"),
-		`C:\Development\GRAB\dist\grab-windows-amd64.exe`,
+		`C:\Development\grab.progress\dist\grab-windows-amd64.exe`,
 	}
 	for _, c := range candidates {
 		if c != "" {

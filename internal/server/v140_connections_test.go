@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"net/http"
@@ -8,11 +9,54 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"groxy-desk/internal/security"
 
 	"golang.org/x/crypto/ssh"
 )
+
+func TestDesktopHostsShareSavedConnections(t *testing.T) {
+	first, workspace, _ := setupTestServer(t)
+	second, err := New(Config{
+		ListenAddr:    "127.0.0.1:0",
+		Desktop:       true,
+		WorkspaceRoot: workspace,
+		StateDir:      first.stateDir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := second.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = second.Shutdown(ctx)
+	})
+	a, b := first.Session(), second.Session()
+	if a.URL == b.URL || a.BearerToken == b.BearerToken || a.CSRFToken == b.CSRFToken {
+		t.Fatal("desktop hosts must have distinct ports and session credentials")
+	}
+	for _, fixture := range []struct {
+		session SessionCredentials
+		id      string
+	}{{a, "profile-first"}, {b, "profile-second"}} {
+		resp, _, body := doAPIReq(t, http.MethodPost, fixture.session.URL+"/api/db/connections", fixture.session.BearerToken, fixture.session.CSRFToken, map[string]any{
+			"id": fixture.id, "name": fixture.id, "engine": "sqlite", "sqlite_path": "data/test.db",
+		})
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("save shared profile: %d %s", resp.StatusCode, body)
+		}
+	}
+	for _, session := range []SessionCredentials{a, b} {
+		resp, _, body := doAPIReq(t, http.MethodGet, session.URL+"/api/db/connections", session.BearerToken, session.CSRFToken, nil)
+		if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"id":"profile-first"`) || !strings.Contains(body, `"id":"profile-second"`) {
+			t.Fatalf("read shared profiles: %d %s", resp.StatusCode, body)
+		}
+	}
+}
 
 func TestV140DBConnectionsEncryptedProfilesAndAuth(t *testing.T) {
 	srv, _, _ := setupTestServer(t)

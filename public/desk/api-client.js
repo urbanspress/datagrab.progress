@@ -1,5 +1,5 @@
 /**
- * Authenticated loopback API client for Groxy Desk v1.1.0.
+ * Authenticated loopback API client for DataGrab v1.1.0.
  * Keeps bearer and CSRF credentials strictly in memory (never localStorage or URL query strings).
  */
 export function createDeskApiClient(options = {}) {
@@ -30,22 +30,39 @@ export function createDeskApiClient(options = {}) {
     return Boolean(state.bearerToken && state.csrfToken);
   }
 
-  async function request(method, path, body = undefined, requiresAuth = true, signal) {
+  function authHeaders() {
+    if (!hasSession()) throw new Error("Authenticated DataGrab session is not yet initialized.");
+    return { Authorization: `Bearer ${state.bearerToken}`, "X-CSRF-Token": state.csrfToken };
+  }
+
+  function responseJSON(text, status) {
+    let parsed = {};
+    try {
+      parsed = text ? JSON.parse(text) : {};
+    } catch {
+      parsed = { raw: text };
+    }
+    if (status < 200 || status >= 300) {
+      const code = parsed?.error?.code || `HTTP-${status}`;
+      const msg = parsed?.error?.message || `Request failed (${status})`;
+      const err = new Error(`[${code}] ${msg}`);
+      err.status = status;
+      err.code = code;
+      err.payload = parsed;
+      throw err;
+    }
+    return parsed;
+  }
+
+  async function request(method, path, body = undefined, requiresAuth = true, signal, options = {}) {
     if (typeof fetchFn !== "function") {
       throw new Error("Fetch API is unavailable in this environment.");
     }
-    const headers = {};
-    if (requiresAuth) {
-      if (!hasSession()) {
-        throw new Error("Authenticated Groxy Desk session is not yet initialized.");
-      }
-      headers.Authorization = `Bearer ${state.bearerToken}`;
-      headers["X-CSRF-Token"] = state.csrfToken;
-    }
+    const headers = requiresAuth ? authHeaders() : {};
     let payloadBody;
     if (body !== undefined) {
-      headers["Content-Type"] = "application/json";
-      payloadBody = JSON.stringify(body);
+      headers["Content-Type"] = options.raw ? "application/octet-stream" : "application/json";
+      payloadBody = options.raw ? body : JSON.stringify(body);
     }
     const url = `${state.baseUrl}${path}`;
     const res = await fetchFn(url, {
@@ -54,32 +71,56 @@ export function createDeskApiClient(options = {}) {
       body: payloadBody,
       signal,
     });
-    const text = await res.text();
-    let parsed = {};
-    try {
-      parsed = text ? JSON.parse(text) : {};
-    } catch {
-      parsed = { raw: text };
-    }
-    if (!res.ok) {
-      const code = parsed && parsed.error && parsed.error.code ? parsed.error.code : `HTTP-${res.status}`;
-      const msg = parsed && parsed.error && parsed.error.message ? parsed.error.message : `Request failed (${res.status})`;
-      const err = new Error(`[${code}] ${msg}`);
-      err.status = res.status;
-      err.code = code;
-      err.payload = parsed;
-      throw err;
-    }
-    return parsed;
+    return options.blob && res.ok ? res.blob() : responseJSON(await res.text(), res.status);
   }
 
+  function uploadImage(file, onProgress, onCancel) {
+    const path = `/api/desk/uploads?name=${encodeURIComponent(file.name)}`;
+    return new Promise((resolve, reject) => {
+      const request = new XMLHttpRequest();
+      request.open("POST", `${state.baseUrl}${path}`);
+      request.timeout = 45_000;
+      for (const [name, value] of Object.entries(authHeaders())) request.setRequestHeader(name, value);
+      request.setRequestHeader("Content-Type", "application/octet-stream");
+      request.upload.addEventListener("progress", ({ loaded, total }) => {
+        if (total > 0) onProgress(Math.min(99, Math.floor(loaded / total * 100)));
+      });
+      request.addEventListener("load", () => {
+        try { resolve(responseJSON(request.responseText, request.status)); } catch (error) { reject(error); }
+      });
+      for (const event of ["error", "timeout"]) {
+        request.addEventListener(event, () => reject(new Error("Could not upload the image.")));
+      }
+      request.addEventListener("abort", () => reject(new Error("Upload canceled.")));
+      onCancel(() => request.abort());
+      request.send(file);
+    });
+  }
+
+  const uploadPath = (name) => `/api/desk/uploads/${encodeURIComponent(name)}`;
   return {
     setSession,
     hasSession,
     health: () => request("GET", "/_health", undefined, false),
     ready: () => request("GET", "/_ready", undefined, false),
     getTheme: () => request("GET", "/api/preferences/theme"),
-    setTheme: (theme) => request("POST", "/api/preferences/theme", { theme }),
+    setTheme: (theme, desktopPalette) => request("POST", "/api/preferences/theme", { theme, ...desktopPalette }),
+    getZoom: () => request("GET", "/api/preferences/zoom"),
+    setZoom: (zoom) => request("POST", "/api/preferences/zoom", { zoom }),
+    setStartup: (preferences) => request("POST", "/api/preferences/startup", preferences),
+    setDesktopPreferences: (preferences) => request("POST", "/api/preferences/desktop", preferences),
+    updateInstallOnboarding: (complete) => request("POST", "/api/preferences/onboarding", { complete }),
+    browseFolder: () => request("POST", "/api/desk/browse-folder"),
+    browseSSHKey: () => request("POST", "/api/desk/browse-ssh-key"),
+    saveDesktopExport: (name, body) =>
+      request("POST", `/api/desk/export?name=${encodeURIComponent(name)}`, body, true, undefined, { raw: true }),
+    listUploads: () => request("GET", "/api/desk/uploads"),
+    uploadImage,
+    importUpload: (url, signal) => request("POST", "/api/desk/uploads/import-url", { url }, true, signal),
+    deleteUpload: (name) => request("DELETE", uploadPath(name)),
+    loadUpload: (name, signal) => request("GET", uploadPath(name), undefined, true, signal, { blob: true }),
+    getTableUpload: (key) => request("GET", `/api/desk/uploads/table-icon?key=${encodeURIComponent(key)}`),
+    setTableUpload: (key, name) => request("POST", "/api/desk/uploads/table-icon", { key, name }),
     workspaceTree: (dir = ".") =>
       request("GET", `/api/workspace/tree?dir=${encodeURIComponent(dir)}`),
     workspaceRead: (path) =>
@@ -149,15 +190,17 @@ export function createDeskApiClient(options = {}) {
     dbConnectionsList: () => request("GET", "/api/db/connections"),
     dbConnectionSave: (payload) =>
       request("POST", "/api/db/connections", payload),
+    dbConnectionConnect: (payload) =>
+      request("POST", "/api/db/connections/connect", payload),
     dbConnectionDelete: (id) =>
       request("DELETE", `/api/db/connections?id=${encodeURIComponent(id)}`),
-    dbTunnels: () => request("GET", "/api/db/tunnels"),
+    dbTunnels: () => request("GET", "/api/db/tunnels", undefined, true, AbortSignal.timeout(5000)),
     dbTunnelOpen: (payload) =>
       request("POST", "/api/db/tunnels/open", payload),
     dbTunnelClose: (payload) =>
       request("POST", "/api/db/tunnels/close", payload),
     dbSchema: (target) => request("POST", "/api/db/schema", target),
-    dbRows: (payload) => request("POST", "/api/db/rows", payload),
+    dbRows: (payload, signal) => request("POST", "/api/db/rows", payload, true, signal),
     dbQuery: (payload, signal) => request("POST", "/api/db/query", payload, true, signal),
     dbCompare: (payload) => request("POST", "/api/db/schema/compare", payload),
     dbExportPage: (payload) => request("POST", "/api/db/export/page", payload),
@@ -166,6 +209,8 @@ export function createDeskApiClient(options = {}) {
     dbImportApply: (payload) => request("POST", "/api/db/import/apply", payload),
     dbMutatePlan: (payload) => request("POST", "/api/db/mutate/plan", payload),
     dbMutateApply: (payload) => request("POST", "/api/db/mutate/apply", payload),
+    dbMediaPlan: (payload) => request("POST", "/api/desk/uploads/media/plan", payload),
+    dbMediaApply: (payload) => request("POST", "/api/desk/uploads/media/apply", payload),
     dbRestorePlan: (payload) => request("POST", "/api/db/snapshots/restore/plan", payload),
     radarCapabilities: () => request("GET", "/api/radar/capabilities"),
     radarResearch: (payload) => request("POST", "/api/radar/research", payload),

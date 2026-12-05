@@ -1,4 +1,4 @@
-// Package mcpbridge provides Groxy Desk's unified, workspace-confined bridge
+// Package mcpbridge provides DataGrab's unified, workspace-confined bridge
 // across Core GRAB v1.1.0 stdio MCP tools, GrabLab CMS v1.0.1 HTTP MCP tools,
 // and Grex Theme Builder v1.0.0 layout dispatch.
 package mcpbridge
@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	groxydesk "groxy-desk"
 	"groxy-desk/internal/auditor"
 	"groxy-desk/internal/deskexec"
 	"groxy-desk/internal/groxybridge"
@@ -56,19 +57,19 @@ type CallRequest struct {
 
 // CallResponse returns structured MCP output or GROXY-SAFE-001 approval challenge.
 type CallResponse struct {
-	OK               bool                       `json:"ok"`
-	Tool             string                     `json:"tool"`
-	Layer            string                     `json:"layer"`
-	Status           string                     `json:"status"` // ok | approval_required
-	ReadOnly         bool                       `json:"read_only"`
-	AllowWriteFlag   bool                       `json:"allow_write_flag"`
-	StatusEnforced   string                     `json:"status_enforced,omitempty"`
-	ApprovalRequired bool                       `json:"approval_required"`
-	ApprovalToken    string                     `json:"approval_token,omitempty"`
-	TargetPath       string                     `json:"target_path,omitempty"`
+	OK               bool                        `json:"ok"`
+	Tool             string                      `json:"tool"`
+	Layer            string                      `json:"layer"`
+	Status           string                      `json:"status"` // ok | approval_required
+	ReadOnly         bool                        `json:"read_only"`
+	AllowWriteFlag   bool                        `json:"allow_write_flag"`
+	StatusEnforced   string                      `json:"status_enforced,omitempty"`
+	ApprovalRequired bool                        `json:"approval_required"`
+	ApprovalToken    string                      `json:"approval_token,omitempty"`
+	TargetPath       string                      `json:"target_path,omitempty"`
 	Snapshot         *groxybridge.SnapshotRecord `json:"snapshot,omitempty"`
-	Result           any                        `json:"result,omitempty"`
-	Command          map[string]any             `json:"command,omitempty"`
+	Result           any                         `json:"result,omitempty"`
+	Command          map[string]any              `json:"command,omitempty"`
 }
 
 // StudioApplyRequest dispatches an AI-synthesized layout via POST /api/studio/layout/apply.
@@ -491,7 +492,7 @@ func (b *Bridge) ApplyStudioLayout(ctx context.Context, req StudioApplyRequest) 
 
 	summary := strings.TrimSpace(req.Summary)
 	if summary == "" {
-		summary = "Applied semantic zero-div layout via Groxy AI Studio"
+		summary = "Applied semantic zero-div layout via Grex AI Studio"
 	}
 	res, cmd, err := b.dispatchStudioLayout(ctx, req.StudioURL, req.StudioCSRF, slot, summary, node)
 	if err != nil {
@@ -614,7 +615,7 @@ func (b *Bridge) callCoreGrabMCP(ctx context.Context, toolName string, args map[
 	cmd := deskexec.CommandContext(cCtx, b.grabBin, argv...)
 	cmd.Dir = b.workspaceRoot
 
-	req1 := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"groxy-desk","version":"1.5.0"}}}`
+	req1 := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"groxy-desk","version":%q}}}`, groxydesk.Version)
 	req2 := `{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}`
 	callObj := map[string]any{
 		"jsonrpc": "2.0",
@@ -839,7 +840,7 @@ func (b *Bridge) writeStudioStateJSON(slot string, raw []byte) error {
 		return err
 	}
 	p := filepath.Join(b.stateDir, "studio-slot-"+sanitizeSlot(slot)+".json")
-	return os.WriteFile(p, raw, 0o600)
+	return security.WriteFileAtomic(p, raw, 0o600)
 }
 
 func (b *Bridge) readConfinedOptionalFile(relName string) (string, error) {

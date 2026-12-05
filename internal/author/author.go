@@ -1,6 +1,8 @@
 package author
 
 import (
+	"groxy-desk/internal/deskenv"
+
 	"context"
 	"encoding/json"
 	"fmt"
@@ -420,7 +422,7 @@ func resolveOllamaBinary(explicit string) string {
 			return s
 		}
 	}
-	if envBin := strings.TrimSpace(os.Getenv("GROXY_DESK_OLLAMA_BIN")); envBin != "" {
+	if envBin := strings.TrimSpace(deskenv.Get("OLLAMA_BIN")); envBin != "" {
 		if _, err := os.Stat(envBin); err == nil {
 			return envBin
 		}

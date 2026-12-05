@@ -13,7 +13,7 @@ const brandDNAPath = "storage/BRAND-DNA.md"
 // The organization name is the only registration field shared with a website.
 func brandOrganization(markdown string) (string, error) {
 	const heading = "\n## Profile Data\n\n```json\n"
-	invalid := errors.New("Set a business name in the Groxy AI Brand DNA wizard before using prefill.")
+	invalid := errors.New("Set a business name in the Grex AI Brand DNA wizard before using prefill.")
 	if len(markdown) > 64<<10 {
 		return "", invalid
 	}

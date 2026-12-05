@@ -1,0 +1,15 @@
+# DataGrab 1.6.7 desktop candidate
+
+**Status** Approved for local implementation in the project owner's 2026-11-29 specification. Installer acceptance and release sign-off are pending.
+
+- Default to Obsidian Teal (`obsidian-teal`) on a fresh profile. Derive the installer, launcher, taskbar, and running window icon colors from the configured default palette. Update the running icons when the theme changes and retain saved theme selections.
+- Resize the native window immediately in both fullscreen directions, then ease the workbench layout into place with the same full-opacity transition over the active theme background. Preserve normal or maximized placement on exit and respect reduced motion. Use the supplied fullscreen SVG with theme-aware color.
+- Rename Mocha Umber to Gingerbread and GitHub Dark to Arctic Ice while preserving palette IDs. Show five theme cards per row where they fit. Add a split-color Quick Theme Picker below Uploads that closes on selection, outside click, or Escape.
+- Pair the server and port, user and password, SSH host and port, and SSH login and password. Add a password visibility control and put the minus close control in the bottom right of the connection drawer.
+- Use the requested 58-pixel database toolbar with 18 px subtab icons, refresh in place with an accent animation, and add Share beside Refresh. Return to the data grid when the active Structure, SQL, or Diagram button is clicked again. Use the supplied Uploads layout rules and square, muted gray scrollbar thumbs throughout. Place custom tooltips above controls with a black surface and a 1 px border in dark themes.
+- Add Connections beside Help. Open the 700 px, 90 vh drawer at the top, use the supplied Database Connections artwork with the animated plug trace, and center the password visibility control. Mark the connected profile Current and let users select the saved connection card to switch profiles and load their fields. Show the changed-field count and save when the confirmation checkbox is checked. Require a checked confirmation and a final Delete connection action before removing a profile.
+- Shift adjacent table tabs while dragging and settle the tabs into the new order on drop. Preserve keyboard reordering and reduced motion.
+- Apply the owner’s follow-up layout and SVG changes to the activity rail, database tabs, group header, connection drawer, and footer. Hold the splash title and emblem before showing the version and four loading dots.
+- Offer a native SSH key browser and field suggestions from saved profiles. Learn the endpoint’s host key on first successful SSH authentication when both verification fields are blank. Verify the stored fingerprint on reconnect and honor manually supplied verification settings.
+- Guide the user through the activity rail, columns and table explorer, database toolbar, grid, footer, and window controls in that order.
+- Build a separate local 1.6.7 Windows installer and verify the Go, GRAB, frontend, cross-layer, and Windows behavior. Keep the work local for owner testing.

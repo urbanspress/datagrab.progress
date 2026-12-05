@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"groxy-desk/internal/security"
@@ -21,7 +22,9 @@ const (
 	MaxConcurrentTunnels = 8
 	FirstTunnelPort      = 15432
 	LastTunnelPort       = 15439
-	defaultTunnelTTL     = 15 * time.Minute
+	sshKeepAlivePeriod   = 15 * time.Second
+	sshKeepAliveTimeout  = 10 * time.Second
+	sshReconnectAttempts = 3
 )
 
 // OpenTunnelRequest configures a loopback-bound (127.0.0.1:15432-15439) SSH DB tunnel.
@@ -62,24 +65,28 @@ type TunnelView struct {
 }
 
 type managedTunnel struct {
-	view       TunnelView
-	listener   net.Listener
-	sshClient  *ssh.Client
-	remoteAddr string
-	idleTTL    time.Duration
-	idleTimer  *time.Timer
-	lastActive time.Time
-	consumers  int
-	closedCh   chan struct{}
-	closeOnce  sync.Once
+	view        TunnelView
+	listener    net.Listener
+	sshClient   atomic.Pointer[ssh.Client]
+	remoteAddr  string
+	closedCh    chan struct{}
+	ready       chan struct{} // closed when the SSH client is ready, protected by TunnelManager.mu
+	stopSSH     context.CancelFunc
+	browsePools browsePools
 }
 
 // TunnelManager manages up to 8 concurrent 127.0.0.1 SSH database port-forward tunnels.
 type TunnelManager struct {
-	redactor *security.SecretRedactor
-	mu       sync.Mutex
-	tunnels  map[string]*managedTunnel
-	usedPort map[int]string
+	redactor         *security.SecretRedactor
+	hostKeysDir      string
+	hostKeysMu       sync.Mutex
+	mu               sync.Mutex
+	tunnels          map[string]*managedTunnel
+	usedPort         map[int]string
+	ephemeralPorts   bool
+	heartbeatPeriod  time.Duration
+	heartbeatTimeout time.Duration
+	reconnectDelay   time.Duration
 }
 
 // NewTunnelManager constructs a TunnelManager enforcing DESK-E501, DESK-E405, and 8-tunnel limits.
@@ -88,14 +95,21 @@ func NewTunnelManager(redactor *security.SecretRedactor) *TunnelManager {
 		redactor = security.NewSecretRedactor()
 	}
 	return &TunnelManager{
-		redactor: redactor,
-		tunnels:  make(map[string]*managedTunnel),
-		usedPort: make(map[int]string),
+		redactor:         redactor,
+		tunnels:          make(map[string]*managedTunnel),
+		usedPort:         make(map[int]string),
+		heartbeatPeriod:  sshKeepAlivePeriod,
+		heartbeatTimeout: sshKeepAliveTimeout,
+		reconnectDelay:   time.Second,
 	}
 }
 
 // OpenTunnel binds a new loopback port in 127.0.0.1:15432-15439 after pinned SSH verification.
 func (tm *TunnelManager) OpenTunnel(req OpenTunnelRequest) (TunnelView, error) {
+	return tm.openTunnel(context.Background(), req)
+}
+
+func (tm *TunnelManager) openTunnel(ctx context.Context, req OpenTunnelRequest) (TunnelView, error) {
 	if bindHost := strings.TrimSpace(req.LocalBindHost); bindHost != "" {
 		if _, err := security.ValidateLoopbackBind(net.JoinHostPort(bindHost, "15432")); err != nil {
 			return TunnelView{}, err
@@ -107,11 +121,15 @@ func (tm *TunnelManager) OpenTunnel(req OpenTunnelRequest) (TunnelView, error) {
 		return TunnelView{}, security.NewError(security.CodeDeskE101, 400, "tunnel engine must be postgres, mariadb, or sqlite-bridge", nil)
 	}
 
-	pin, err := security.NormalizeSSHFingerprint(req.PinnedFingerprint)
-	if err != nil {
-		return TunnelView{}, err
+	pin := strings.TrimSpace(req.PinnedFingerprint)
+	if pin != "" || strings.EqualFold(strings.TrimSpace(req.Transport), "loopback_test") {
+		var err error
+		pin, err = security.NormalizeSSHFingerprint(pin)
+		if err != nil {
+			return TunnelView{}, err
+		}
 	}
-	if strings.TrimSpace(req.PresentedFingerprint) != "" {
+	if pin != "" && strings.TrimSpace(req.PresentedFingerprint) != "" {
 		if err := security.VerifySSHFingerprintString(pin, req.PresentedFingerprint); err != nil {
 			return TunnelView{}, err
 		}
@@ -139,8 +157,7 @@ func (tm *TunnelManager) OpenTunnel(req OpenTunnelRequest) (TunnelView, error) {
 		return TunnelView{}, security.NewError(security.CodeDeskE501, 422, "database forwards require a private 127.0.0.1 endpoint", err)
 	}
 
-	ttl := defaultTunnelTTL
-	ttlStr := "900"
+	// Validate the legacy field for existing callers. User tunnels no longer expire while idle.
 	if rawTTL := strings.TrimSpace(req.IdleTTLSeconds); rawTTL != "" {
 		if !security.IsExactIntString(rawTTL) {
 			return TunnelView{}, security.NewError(security.CodeDeskE101, 400, "idle_ttl_seconds must be an exact base-10 integer string", nil)
@@ -149,8 +166,6 @@ func (tm *TunnelManager) OpenTunnel(req OpenTunnelRequest) (TunnelView, error) {
 		if convErr != nil || secs <= 0 || secs > 86400 {
 			return TunnelView{}, security.NewError(security.CodeDeskE101, 400, "idle_ttl_seconds must be between 1 and 86400", nil)
 		}
-		ttl = time.Duration(secs) * time.Second
-		ttlStr = rawTTL
 	}
 
 	transport := strings.ToLower(strings.TrimSpace(req.Transport))
@@ -162,23 +177,36 @@ func (tm *TunnelManager) OpenTunnel(req OpenTunnelRequest) (TunnelView, error) {
 	}
 
 	var sshClient *ssh.Client
-	sshPort := firstNonEmpty(req.SSHPort, "22")
+	var dialSSH func(context.Context) (*ssh.Client, error)
+	sshHost := strings.TrimSpace(req.SSHHost)
+	sshPort := firstNonEmpty(strings.TrimSpace(req.SSHPort), "22")
 	if transport == "loopback_test" {
 		if _, err := security.ValidateLoopbackBind(remoteTarget); err != nil {
 			return TunnelView{}, security.NewError(security.CodeDeskE501, 422, "loopback_test transport only permits 127.0.0.1 targets (DESK-E501)", err)
 		}
 	} else if transport == "ssh" {
-		if strings.TrimSpace(req.KnownHostsPath) == "" {
-			return TunnelView{}, security.NewError(security.CodeDeskE405, 403, "SSH forwarding requires a known_hosts file and SHA-256 pin", nil)
-		}
-		if strings.TrimSpace(req.SSHHost) == "" {
+		if sshHost == "" {
 			return TunnelView{}, security.NewError(security.CodeDeskE101, 400, "ssh_host is required for SSH tunnel", nil)
 		}
-		client, dialErr := tm.dialPinnedSSH(req.SSHHost, sshPort, req.SSHUser, pin, req.KnownHostsPath, req.SSHPrivateKeyPath, req.SSHPassword)
+		port, err := strconv.ParseUint(sshPort, 10, 16)
+		if err != nil || port == 0 || !security.IsExactIntString(sshPort) {
+			return TunnelView{}, security.NewError(security.CodeDeskE101, 400, "ssh_port must be an integer from 1 to 65535", nil)
+		}
+		sshPort = strconv.FormatUint(port, 10)
+		req.KnownHostsPath = strings.TrimSpace(req.KnownHostsPath)
+		client, verifiedPin, dialErr := tm.connectSSH(ctx, req, sshHost, sshPort, pin)
 		if dialErr != nil {
 			return TunnelView{}, dialErr
 		}
+		pin = verifiedPin
 		sshClient = client
+		dialSSH = func(ctx context.Context) (*ssh.Client, error) {
+			callback, err := security.NewPinnedHostKeyCallback(pin, req.KnownHostsPath)
+			if err != nil {
+				return nil, err
+			}
+			return tm.dialSSH(ctx, sshHost, sshPort, req, callback)
+		}
 	} else {
 		return TunnelView{}, security.NewError(security.CodeDeskE101, 422, "unsupported database tunnel transport", nil)
 	}
@@ -186,7 +214,6 @@ func (tm *TunnelManager) OpenTunnel(req OpenTunnelRequest) (TunnelView, error) {
 	tm.mu.Lock()
 	defer tm.mu.Unlock()
 
-	tm.reapExpiredLocked()
 	if len(tm.tunnels) >= MaxConcurrentTunnels {
 		if sshClient != nil {
 			_ = sshClient.Close()
@@ -208,21 +235,32 @@ func (tm *TunnelManager) OpenTunnel(req OpenTunnelRequest) (TunnelView, error) {
 
 	var ln net.Listener
 	var chosenPort int
-	for p := FirstTunnelPort; p <= LastTunnelPort; p++ {
-		if _, taken := tm.usedPort[p]; taken {
-			continue
-		}
-		addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(p))
-		cand, lErr := net.Listen("tcp", addr)
+	if tm.ephemeralPorts {
+		cand, lErr := net.Listen("tcp", "127.0.0.1:0")
 		if lErr == nil {
 			ln = cand
-			chosenPort = p
-			break
+			chosenPort = cand.Addr().(*net.TCPAddr).Port
+		}
+	} else {
+		for p := FirstTunnelPort; p <= LastTunnelPort; p++ {
+			if _, taken := tm.usedPort[p]; taken {
+				continue
+			}
+			addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(p))
+			cand, lErr := net.Listen("tcp", addr)
+			if lErr == nil {
+				ln = cand
+				chosenPort = p
+				break
+			}
 		}
 	}
 	if ln == nil {
 		if sshClient != nil {
 			_ = sshClient.Close()
+		}
+		if tm.ephemeralPorts {
+			return TunnelView{}, security.NewError(security.CodeDeskE409, 409, "no free ephemeral loopback port available (DESK-E409)", nil)
 		}
 		return TunnelView{}, security.NewError(security.CodeDeskE409, 409, "no free ports remaining in 127.0.0.1:15432-15439 (DESK-E409)", nil)
 	}
@@ -234,11 +272,11 @@ func (tm *TunnelManager) OpenTunnel(req OpenTunnelRequest) (TunnelView, error) {
 		LocalBindAddr:     ln.Addr().String(),
 		LocalPort:         strconv.Itoa(chosenPort),
 		RemoteTarget:      remoteTarget,
-		SSHHost:           strings.TrimSpace(req.SSHHost),
+		SSHHost:           sshHost,
 		SSHPort:           sshPort,
 		PinnedFingerprint: pin,
 		Transport:         transport,
-		TTLSeconds:        ttlStr,
+		TTLSeconds:        "0",
 		Status:            "open",
 		CreatedAt:         now.Format(time.RFC3339),
 		LastActivityAt:    now.Format(time.RFC3339),
@@ -247,25 +285,26 @@ func (tm *TunnelManager) OpenTunnel(req OpenTunnelRequest) (TunnelView, error) {
 	mt := &managedTunnel{
 		view:       view,
 		listener:   ln,
-		sshClient:  sshClient,
 		remoteAddr: remoteTarget,
-		idleTTL:    ttl,
-		lastActive: now,
 		closedCh:   make(chan struct{}),
+		ready:      make(chan struct{}),
 	}
+	mt.sshClient.Store(sshClient)
+	close(mt.ready)
 	tm.tunnels[tunnelID] = mt
 	tm.usedPort[chosenPort] = tunnelID
-	mt.idleTimer = time.AfterFunc(ttl, func() { tm.expireIdleTunnel(mt) })
 
 	go tm.serveTunnel(mt)
+	if sshClient != nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		mt.stopSSH = cancel
+		go tm.monitorSSH(ctx, mt, sshClient, dialSSH)
+	}
 	return view, nil
 }
 
-func (tm *TunnelManager) dialPinnedSSH(host, port, user, expectedPin, knownHostsPath, keyPath, password string) (*ssh.Client, error) {
-	cb, err := security.NewPinnedHostKeyCallback(expectedPin, knownHostsPath)
-	if err != nil {
-		return nil, err
-	}
+func (tm *TunnelManager) dialSSH(ctx context.Context, host, port string, req OpenTunnelRequest, cb ssh.HostKeyCallback) (*ssh.Client, error) {
+	keyPath, password := req.SSHPrivateKeyPath, req.SSHPassword
 	if strings.TrimSpace(password) != "" {
 		tm.redactor.Register(password)
 	}
@@ -300,18 +339,28 @@ func (tm *TunnelManager) dialPinnedSSH(host, port, user, expectedPin, knownHosts
 		auths = append(auths, ssh.Password(password))
 	}
 	cfg := &ssh.ClientConfig{
-		User:            firstNonEmpty(user, "grab"),
+		User:            firstNonEmpty(req.SSHUser, "grab"),
 		Auth:            auths,
 		HostKeyCallback: cb,
 		Timeout:         6 * time.Second,
 	}
 	addr := net.JoinHostPort(host, port)
-	conn, err := net.DialTimeout("tcp", addr, cfg.Timeout)
+	ctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
+	defer cancel()
+	dialer := net.Dialer{KeepAliveConfig: net.KeepAliveConfig{
+		Enable: true, Idle: sshKeepAlivePeriod, Interval: sshKeepAlivePeriod,
+	}}
+	conn, err := dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return nil, security.NewError(security.CodeDeskE502, 502, "pinned SSH endpoint is unreachable", err)
 	}
-	_ = conn.SetDeadline(time.Now().Add(cfg.Timeout))
+	// Until the SSH handshake finishes, cancellation closes the socket. A live
+	// session has no socket deadline and is supervised by its heartbeat instead.
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	session, channels, requests, err := ssh.NewClientConn(conn, addr, cfg)
+	if !stop() && err == nil {
+		err = ctx.Err()
+	}
 	if err != nil {
 		_ = conn.Close()
 		var de *security.DeskError
@@ -323,7 +372,6 @@ func (tm *TunnelManager) dialPinnedSSH(host, port, user, expectedPin, knownHosts
 		}
 		return nil, security.NewError(security.CodeDeskE502, 502, fmt.Sprintf("pinned SSH dial to %s:%s failed", host, port), err)
 	}
-	_ = conn.SetDeadline(time.Time{})
 	return ssh.NewClient(session, channels, requests), nil
 }
 
@@ -331,12 +379,7 @@ func (tm *TunnelManager) serveTunnel(mt *managedTunnel) {
 	for {
 		conn, err := mt.listener.Accept()
 		if err != nil {
-			select {
-			case <-mt.closedCh:
-				return
-			default:
-				return
-			}
+			return
 		}
 		tm.mu.Lock()
 		if tm.tunnels[mt.view.TunnelID] != mt {
@@ -344,7 +387,6 @@ func (tm *TunnelManager) serveTunnel(mt *managedTunnel) {
 			_ = conn.Close()
 			return
 		}
-		mt.consumers++
 		mt.touch()
 		tm.mu.Unlock()
 		go tm.forwardConn(mt, conn)
@@ -352,20 +394,15 @@ func (tm *TunnelManager) serveTunnel(mt *managedTunnel) {
 }
 
 func (tm *TunnelManager) forwardConn(mt *managedTunnel, localConn net.Conn) {
-	defer func() {
-		tm.mu.Lock()
-		defer tm.mu.Unlock()
-		mt.consumers--
-		if tm.tunnels[mt.view.TunnelID] == mt {
-			mt.touch()
-			mt.idleTimer.Reset(mt.idleTTL)
-		}
-	}()
 	defer localConn.Close()
 	var remoteConn net.Conn
 	var err error
-	if mt.sshClient != nil {
-		remoteConn, err = mt.sshClient.Dial("tcp", mt.remoteAddr)
+	if mt.view.Transport == "ssh" {
+		client, waitErr := tm.waitSSH(context.Background(), mt)
+		if waitErr != nil {
+			return
+		}
+		remoteConn, err = client.Dial("tcp", mt.remoteAddr)
 	} else {
 		remoteConn, err = net.DialTimeout("tcp", mt.remoteAddr, 5*time.Second)
 	}
@@ -388,11 +425,10 @@ func (tm *TunnelManager) forwardConn(mt *managedTunnel, localConn net.Conn) {
 	}
 }
 
-// ListTunnels returns all active loopback DB tunnels after reaping idle-expired ones.
+// ListTunnels includes SSH tunnels while their transport reconnects.
 func (tm *TunnelManager) ListTunnels() []TunnelView {
 	tm.mu.Lock()
 	defer tm.mu.Unlock()
-	tm.reapExpiredLocked()
 	out := make([]TunnelView, 0, len(tm.tunnels))
 	for _, mt := range tm.tunnels {
 		out = append(out, mt.view)
@@ -404,7 +440,6 @@ func (tm *TunnelManager) ListTunnels() []TunnelView {
 func (tm *TunnelManager) GetTunnel(tunnelID string) (TunnelView, bool) {
 	tm.mu.Lock()
 	defer tm.mu.Unlock()
-	tm.reapExpiredLocked()
 	mt, ok := tm.tunnels[strings.TrimSpace(tunnelID)]
 	if !ok {
 		return TunnelView{}, false
@@ -417,6 +452,11 @@ func (tm *TunnelManager) GetTunnel(tunnelID string) (TunnelView, bool) {
 // connected the socket belongs to this tunnel even if its port is later reused.
 func (tm *TunnelManager) pinDial(mt *managedTunnel) func(context.Context, string, string) (net.Conn, error) {
 	return func(ctx context.Context, _, _ string) (net.Conn, error) {
+		if mt.view.Transport == "ssh" {
+			if _, err := tm.waitSSH(ctx, mt); err != nil {
+				return nil, err
+			}
+		}
 		tm.mu.Lock()
 		defer tm.mu.Unlock()
 		if tm.tunnels[mt.view.TunnelID] != mt {
@@ -431,7 +471,6 @@ func (tm *TunnelManager) pinDial(mt *managedTunnel) func(context.Context, string
 func (tm *TunnelManager) activeTunnel(id string) *managedTunnel {
 	tm.mu.Lock()
 	defer tm.mu.Unlock()
-	tm.reapExpiredLocked()
 	return tm.tunnels[strings.TrimSpace(id)]
 }
 
@@ -457,47 +496,22 @@ func (tm *TunnelManager) CloseAll() {
 }
 
 func (mt *managedTunnel) touch() {
-	mt.lastActive = time.Now().UTC()
-	mt.view.LastActivityAt = mt.lastActive.Format(time.RFC3339)
-}
-
-func (tm *TunnelManager) expireIdleTunnel(mt *managedTunnel) {
-	tm.mu.Lock()
-	defer tm.mu.Unlock()
-	if tm.tunnels[mt.view.TunnelID] != mt || mt.consumers != 0 {
-		return
-	}
-	if remaining := mt.idleTTL - time.Since(mt.lastActive); remaining > 0 {
-		mt.idleTimer.Reset(remaining)
-		return
-	}
-	tm.closeTunnelLocked(mt)
-}
-
-func (tm *TunnelManager) reapExpiredLocked() {
-	now := time.Now().UTC()
-	for _, mt := range tm.tunnels {
-		if mt.consumers == 0 && now.Sub(mt.lastActive) >= mt.idleTTL {
-			tm.closeTunnelLocked(mt)
-		}
-	}
+	mt.view.LastActivityAt = time.Now().UTC().Format(time.RFC3339)
 }
 
 func (tm *TunnelManager) closeTunnelLocked(mt *managedTunnel) {
-	mt.closeOnce.Do(func() {
-		mt.idleTimer.Stop()
-		close(mt.closedCh)
-		if mt.listener != nil {
-			_ = mt.listener.Close()
-		}
-		if mt.sshClient != nil {
-			_ = mt.sshClient.Close()
-		}
-		if portNum, err := strconv.Atoi(mt.view.LocalPort); err == nil {
-			delete(tm.usedPort, portNum)
-		}
-		delete(tm.tunnels, mt.view.TunnelID)
-	})
+	close(mt.closedCh)
+	if mt.stopSSH != nil {
+		mt.stopSSH()
+	}
+	_ = mt.listener.Close()
+	if client := mt.sshClient.Swap(nil); client != nil {
+		_ = client.Close()
+	}
+	mt.browsePools.close()
+	portNum, _ := strconv.Atoi(mt.view.LocalPort)
+	delete(tm.usedPort, portNum)
+	delete(tm.tunnels, mt.view.TunnelID)
 }
 
 func normalizeEngine(raw string) string {

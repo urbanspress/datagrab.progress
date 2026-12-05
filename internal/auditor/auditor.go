@@ -1,4 +1,4 @@
-// Package auditor implements Groxy Desk's built-in 22-rule / 4-pillar
+// Package auditor implements DataGrab's built-in 22-rule / 4-pillar
 // deterministic SEO, WCAG AA accessibility, clean DOM, and internal-linking
 // auditor, GRAB-DESIGN-SYSTEM.md 8x5 visual studio synthesizer, and
 // "Let Groxy Boost This" diff & remediation engine.
@@ -744,7 +744,7 @@ func BuildSchemaOrgPreview(contentType, title, desc, canonicalURL string, custom
 	payload := map[string]any{
 		"@context":    "https://schema.org",
 		"@type":       schemaType,
-		"name":        firstNonEmpty(title, "Groxy Desk Workspace Page"),
+		"name":        firstNonEmpty(title, "DataGrab Workspace Page"),
 		"description": firstNonEmpty(desc, "Semantic Grex JS v1.0.0 layout built with GRAB."),
 		"url":         firstNonEmpty(canonicalURL, "/"),
 	}

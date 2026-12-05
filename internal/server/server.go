@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"html"
 	"io"
 	"io/fs"
 	"mime"
@@ -12,11 +13,13 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	groxydesk "groxy-desk"
 	"groxy-desk/internal/author"
 	"groxy-desk/internal/dbstudio"
 	"groxy-desk/internal/dns"
@@ -36,11 +39,16 @@ const (
 	maxJSONBodyBytes = 2 << 20 // 2 MiB
 )
 
-// Config defines all dependencies and runtime boundaries for the Groxy Desk HTTP host daemon.
+// Config defines all dependencies and runtime boundaries for the DataGrab HTTP host daemon.
 type Config struct {
 	ListenAddr    string
+	Desktop       bool
 	WorkspaceRoot string
 	StateDir      string
+	InstallStamp  string
+	UploadsDir    string
+	BrowseFolder  func() (string, error)
+	BrowseSSHKey  func() (string, error)
 	GrabBin       string
 	GrabmanBin    string
 	OllamaURL     string
@@ -52,12 +60,14 @@ type Config struct {
 
 // SessionCredentials contains ephemeral loopback bearer and CSRF tokens delivered in memory to WebView2 or test harnesses.
 type SessionCredentials struct {
-	URL         string `json:"url"`
-	BearerToken string `json:"bearer_token"`
-	CSRFToken   string `json:"csrf_token"`
+	URL             string `json:"url"`
+	BearerToken     string `json:"bearer_token"`
+	CSRFToken       string `json:"csrf_token"`
+	ThemeAccent     string `json:"-"`
+	ThemeBackground string `json:"-"`
 }
 
-// Server implements the authenticated loopback-only Groxy Desk host API and static IDE host.
+// Server implements the authenticated loopback-only DataGrab host API and static IDE host.
 type Server struct {
 	cfg           Config
 	listenAddr    string
@@ -66,6 +76,8 @@ type Server struct {
 	stateDir      string
 	prefsPath     string
 	prefsMu       sync.Mutex
+	onboardingMu  sync.Mutex
+	onboardingEnd func()
 	redactor      *security.SecretRedactor
 	workspaceMgr  *workspace.Manager
 	supervisorMgr *supervisor.Manager
@@ -74,6 +86,7 @@ type Server struct {
 	mcp           *mcpbridge.Bridge
 	fleetMgr      *fleet.Manager
 	dbStudio      *dbstudio.Manager
+	uploads       *dbstudio.UploadGallery
 	radar         *radar.Manager
 	dnsMgr        *dns.Manager
 	authorMgr     *author.Manager
@@ -84,7 +97,7 @@ type Server struct {
 	mu            sync.Mutex
 }
 
-// New constructs and validates a loopback-only Groxy Desk Server.
+// New constructs and validates a loopback-only DataGrab Server.
 func New(cfg Config) (*Server, error) {
 	addr := strings.TrimSpace(cfg.ListenAddr)
 	if addr == "" {
@@ -118,6 +131,16 @@ func New(cfg Config) (*Server, error) {
 	if err := os.MkdirAll(absState, 0o700); err != nil {
 		return nil, security.NewError(security.CodeDeskE101, 500, "failed to initialize state directory", err)
 	}
+	startupCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	unlock, err := security.LockState(startupCtx, absState)
+	if err != nil {
+		return nil, security.NewError(security.CodeDeskE101, 500, "failed to lock host state", err)
+	}
+	defer unlock()
+	if _, err := security.ResolveMasterKey(absState); err != nil {
+		return nil, err
+	}
 
 	bearer := strings.TrimSpace(cfg.BearerToken)
 	if bearer == "" {
@@ -141,6 +164,13 @@ func New(cfg Config) (*Server, error) {
 	wsMgr, err := workspace.NewManager(wsRoot, grabBin, grabmanBin, redactor)
 	if err != nil {
 		return nil, err
+	}
+	var uploads *dbstudio.UploadGallery
+	if cfg.UploadsDir != "" {
+		uploads, err = dbstudio.NewUploadGallery(cfg.UploadsDir)
+		if err != nil {
+			return nil, err
+		}
 	}
 	supMgr := supervisor.NewManager(grabBin, wsMgr.Root(), redactor)
 	apprMgr, err := groxybridge.NewApprovalManager(absState, redactor)
@@ -186,6 +216,7 @@ func New(cfg Config) (*Server, error) {
 
 	s := &Server{
 		cfg:           cfg,
+		uploads:       uploads,
 		listenAddr:    validatedAddr,
 		bearerToken:   bearer,
 		csrfToken:     csrf,
@@ -226,6 +257,9 @@ func (s *Server) Start() error {
 		return err
 	}
 	ln, err := net.Listen("tcp", validated)
+	if s.cfg.Desktop && validated == DefaultListenAddr && security.AddressInUse(err) {
+		ln, err = net.Listen("tcp", "127.0.0.1:0")
+	}
 	if err != nil {
 		return security.NewError(security.CodeDeskE501, 500, "failed to bind loopback host socket", err)
 	}
@@ -260,10 +294,13 @@ func (s *Server) BaseURL() string {
 
 // Session returns the in-memory loopback URL, bearer token, and CSRF token.
 func (s *Server) Session() SessionCredentials {
+	theme := s.readThemePreference()
 	return SessionCredentials{
-		URL:         s.BaseURL(),
-		BearerToken: s.bearerToken,
-		CSRFToken:   s.csrfToken,
+		URL:             s.BaseURL(),
+		BearerToken:     s.bearerToken,
+		CSRFToken:       s.csrfToken,
+		ThemeAccent:     theme.Accent,
+		ThemeBackground: theme.Background,
 	}
 }
 
@@ -277,6 +314,12 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	}
 	supErr := s.supervisorMgr.ShutdownAll(ctx)
 	srvErr := s.httpServer.Shutdown(ctx)
+	s.onboardingMu.Lock()
+	if s.onboardingEnd != nil {
+		s.onboardingEnd()
+		s.onboardingEnd = nil
+	}
+	s.onboardingMu.Unlock()
 	if supErr != nil {
 		return supErr
 	}
@@ -293,6 +336,15 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	// Strictly authenticated + CSRF protected local host API endpoints.
 	mux.Handle("GET /api/preferences/theme", s.authCSRF(http.HandlerFunc(s.handleGetTheme)))
 	mux.Handle("POST /api/preferences/theme", s.authCSRF(http.HandlerFunc(s.handleSetTheme)))
+	mux.Handle("GET /api/preferences/zoom", s.authCSRF(http.HandlerFunc(s.handleGetZoom)))
+	mux.Handle("POST /api/preferences/zoom", s.authCSRF(http.HandlerFunc(s.handleSetZoom)))
+	mux.Handle("POST /api/preferences/startup", s.authCSRF(http.HandlerFunc(s.handleSetStartup)))
+	mux.Handle("POST /api/preferences/desktop", s.authCSRF(http.HandlerFunc(s.handleSetDesktopPreferences)))
+	mux.Handle("POST /api/preferences/onboarding", s.authCSRF(http.HandlerFunc(s.handleInstallOnboarding)))
+	mux.Handle("POST /api/desk/browse-folder", s.authCSRF(http.HandlerFunc(s.handleBrowseFolder)))
+	mux.Handle("POST /api/desk/browse-ssh-key", s.authCSRF(http.HandlerFunc(s.handleBrowseSSHKey)))
+	mux.Handle("POST /api/desk/export", s.authCSRF(http.HandlerFunc(s.handleSaveDesktopExport)))
+	s.registerUploadRoutes(mux)
 
 	mux.Handle("GET /api/workspace/tree", s.authCSRF(http.HandlerFunc(s.handleWorkspaceTree)))
 	mux.Handle("GET /api/workspace/read", s.authCSRF(http.HandlerFunc(s.handleWorkspaceRead)))
@@ -330,7 +382,7 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 }
 
 func (s *Server) securityHeadersMiddleware(next http.Handler) http.Handler {
-	const csp = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' http://127.0.0.1:*; object-src 'none'; frame-ancestors 'none'; base-uri 'self'"
+	const csp = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' http://127.0.0.1:*; object-src 'none'; frame-ancestors 'none'; base-uri 'self'"
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Content-Security-Policy", csp)
@@ -363,8 +415,43 @@ func (s *Server) authCSRF(next http.Handler) http.Handler {
 			s.writeError(w, security.NewError(security.CodeDeskE403, 403, "missing or invalid X-CSRF-Token header", nil))
 			return
 		}
+		if writesSharedState(r) {
+			unlock, err := security.LockState(r.Context(), s.stateDir)
+			if err != nil {
+				s.writeError(w, security.NewError(security.CodeDeskE101, 500, "failed to lock host state", err))
+				return
+			}
+			defer unlock()
+		}
+		var refreshErr error
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/api/fleet/"):
+			refreshErr = s.fleetMgr.Refresh()
+		case strings.HasPrefix(r.URL.Path, "/api/dns/"):
+			refreshErr = s.dnsMgr.Refresh()
+		}
+		if refreshErr != nil {
+			s.writeError(w, refreshErr)
+			return
+		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func writesSharedState(r *http.Request) bool {
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		return false
+	}
+	// These operations read data or work with this instance's workers or tunnels.
+	switch r.URL.Path {
+	case "/api/preferences/onboarding", "/api/desk/browse-folder", "/api/desk/browse-ssh-key", "/api/desk/export", "/api/desk/uploads", "/api/desk/uploads/import-url":
+		return false
+	case "/api/db/schema", "/api/db/rows", "/api/db/query", "/api/db/schema/compare",
+		"/api/db/tunnel", "/api/db/tunnels/open", "/api/db/tunnels/close",
+		"/api/grisp/workers/start", "/api/grisp/workers/reload", "/api/grisp/workers/stop":
+		return false
+	}
+	return true
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -372,7 +459,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, http.StatusOK, map[string]any{
 		"status":       "ok",
 		"service":      "groxy-desk",
-		"version":      "1.5.0",
+		"version":      groxydesk.Version,
 		"bind":         s.Addr(),
 		"worker_count": strconv.Itoa(len(workers)),
 	})
@@ -390,6 +477,12 @@ func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// The installed wordmark keeps the supplied SVG geometry. Its presentation is
+// in desk.css so the inline copy inherits the active theme under the CSP.
+var wordmarkInlineStyles = regexp.MustCompile(`(?s)<style>.*?</style>\s*| style="[^"]*"`)
+
+const connectionWordmarkMarker = "<!--desk:connection-wordmark-->"
+
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/" {
 		s.writeError(w, security.NewError(security.CodeDeskE101, 404, "not found", nil))
@@ -400,9 +493,36 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, security.NewError(security.CodeDeskE101, 500, "workbench view template missing", err))
 		return
 	}
+	source := string(raw)
+	if strings.Contains(source, connectionWordmarkMarker) {
+		wordmark, err := fs.ReadFile(s.publicFS, "desk/database-connections-header.svg")
+		if err != nil {
+			s.writeError(w, security.NewError(security.CodeDeskE101, 500, "connection wordmark missing", err))
+			return
+		}
+		template := `<template id="desk-db-conn-wordmark">` + string(wordmarkInlineStyles.ReplaceAll(wordmark, nil)) + "</template>"
+		source = strings.Replace(source, connectionWordmarkMarker, template, 1)
+	}
 	theme := s.readThemePreference()
-	rendered := strings.ReplaceAll(string(raw), "{initial_theme}", theme)
+	startup := s.readStartupPreferences()
+	startupTable, _ := json.Marshal(startup.Table)
+	desktopPrefs, _ := json.Marshal(struct {
+		desktopPreferences
+		InstallOnboarding bool `json:"install_onboarding,omitempty"`
+	}{s.readDesktopPreferences(), s.cfg.InstallStamp != ""})
+	rendered := strings.NewReplacer(
+		"{initial_theme}", theme.Theme,
+		"{initial_palette}", theme.Palette,
+		"{desk_version}", groxydesk.Version,
+		"{initial_startup_workspace}", startup.Workspace,
+		"{initial_specific_workspace}", startup.Specific,
+		"{initial_last_workspace}", startup.Last,
+		"{initial_startup_table}", html.EscapeString(string(startupTable)),
+		"{desktop_preferences}", html.EscapeString(string(desktopPrefs)),
+		"{desktop_zoom}", strconv.Itoa(s.readZoom().Zoom),
+	).Replace(source)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.WriteString(w, rendered)
 }
@@ -445,31 +565,66 @@ func (s *Server) handleStaticPublic(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.Header().Set("Content-Type", ctype)
+	// Module dependencies keep their original URLs. Always load the assets of
+	// the host serving this request, including when a loopback port is reused.
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
 }
 
 type themePayload struct {
-	Theme string `json:"theme"`
+	Theme      string `json:"theme"`
+	Palette    string `json:"palette,omitempty"`
+	Accent     string `json:"accent,omitempty"`
+	Background string `json:"background,omitempty"`
 }
 
-func (s *Server) readThemePreference() string {
+func (s *Server) readThemePreference() themePayload {
 	s.prefsMu.Lock()
 	defer s.prefsMu.Unlock()
 
+	if s.cfg.Desktop {
+		// Store the full palette separately from the legacy light/dark preference
+		// so an earlier DataGrab window can continue using the shared host state.
+		raw, _ := os.ReadFile(filepath.Join(s.stateDir, "desktop-theme.json"))
+		var saved themePayload
+		if json.Unmarshal(raw, &saved) == nil && saved.validPalette() {
+			if saved.Palette == security.DefaultThemePalette {
+				return defaultThemePreference()
+			}
+			return saved
+		}
+		return defaultThemePreference()
+	}
 	raw, err := os.ReadFile(s.prefsPath)
 	if err != nil {
-		return "light"
+		return defaultThemePreference()
 	}
 	var payload themePayload
 	if json.Unmarshal(raw, &payload) == nil && (payload.Theme == "dark" || payload.Theme == "light") {
-		return payload.Theme
+		return themePayload{Theme: payload.Theme}
 	}
-	return "light"
+	return defaultThemePreference()
+}
+
+func defaultThemePreference() themePayload {
+	accent, background := security.DefaultThemeColors()
+	return themePayload{Theme: security.DefaultThemeMode, Palette: security.DefaultThemePalette,
+		Accent: accent, Background: background}
+}
+
+func validThemePaletteID(id string) bool {
+	return len(id) > 0 && len(id) <= 32 &&
+		!strings.ContainsFunc(id, func(c rune) bool { return c != '-' && (c < 'a' || c > 'z') })
+}
+
+func (p themePayload) validPalette() bool {
+	return (p.Theme == "dark" || p.Theme == "light") && validThemePaletteID(p.Palette) &&
+		security.ValidThemeAccent(p.Accent) && (p.Background == "" || security.ValidThemeAccent(p.Background))
 }
 
 func (s *Server) handleGetTheme(w http.ResponseWriter, r *http.Request) {
-	s.writeJSON(w, http.StatusOK, themePayload{Theme: s.readThemePreference()})
+	s.writeJSON(w, http.StatusOK, s.readThemePreference())
 }
 
 func (s *Server) handleSetTheme(w http.ResponseWriter, r *http.Request) {
@@ -478,21 +633,78 @@ func (s *Server) handleSetTheme(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, err)
 		return
 	}
-	theme := strings.ToLower(strings.TrimSpace(payload.Theme))
-	if theme != "light" && theme != "dark" {
+	payload.Theme = strings.ToLower(strings.TrimSpace(payload.Theme))
+	if payload.Theme != "light" && payload.Theme != "dark" {
 		s.writeError(w, security.NewError(security.CodeDeskE101, 400, "theme must be light or dark", nil))
 		return
 	}
 
+	filename := s.prefsPath
+	if s.cfg.Desktop {
+		if payload.Palette == "" && payload.Accent == "" {
+			payload.Palette, payload.Accent, payload.Background = "light-plus", "#0058a8", "#ffffff"
+			if payload.Theme == "dark" {
+				payload = defaultThemePreference()
+			}
+		}
+		if !payload.validPalette() {
+			s.writeError(w, security.NewError(security.CodeDeskE101, 400, "invalid desktop theme palette", nil))
+			return
+		}
+		if payload.Palette == security.DefaultThemePalette {
+			payload = defaultThemePreference()
+		}
+		filename = filepath.Join(s.stateDir, "desktop-theme.json")
+	} else if payload.Palette != "" || payload.Accent != "" || payload.Background != "" {
+		s.writeError(w, security.NewError(security.CodeDeskE101, 400, "invalid desktop theme palette", nil))
+		return
+	}
 	s.prefsMu.Lock()
-	raw, _ := json.MarshalIndent(themePayload{Theme: theme}, "", "  ")
-	writeErr := os.WriteFile(s.prefsPath, raw, 0o600)
+	raw, _ := json.MarshalIndent(payload, "", "  ")
+	writeErr := security.WriteFileAtomic(filename, raw, 0o600)
 	s.prefsMu.Unlock()
 	if writeErr != nil {
 		s.writeError(w, security.NewError(security.CodeDeskE101, 500, "failed to persist theme preference", writeErr))
 		return
 	}
-	s.writeJSON(w, http.StatusOK, map[string]any{"ok": true, "theme": theme})
+	s.writeJSON(w, http.StatusOK, map[string]any{"ok": true, "theme": payload.Theme})
+}
+
+type zoomPayload struct {
+	Zoom int `json:"zoom"`
+}
+
+const minZoom, maxZoom, defaultZoom = 25, 200, 100
+
+func (s *Server) readZoom() zoomPayload {
+	raw, _ := os.ReadFile(filepath.Join(s.stateDir, "zoom.json"))
+	payload := zoomPayload{}
+	if json.Unmarshal(raw, &payload) != nil || payload.Zoom < minZoom || payload.Zoom > maxZoom {
+		payload.Zoom = defaultZoom
+	}
+	return payload
+}
+
+func (s *Server) handleGetZoom(w http.ResponseWriter, r *http.Request) {
+	s.writeJSON(w, http.StatusOK, s.readZoom())
+}
+
+func (s *Server) handleSetZoom(w http.ResponseWriter, r *http.Request) {
+	var payload zoomPayload
+	if err := decodeJSONBody(r, &payload); err != nil {
+		s.writeError(w, err)
+		return
+	}
+	if payload.Zoom < minZoom || payload.Zoom > maxZoom {
+		s.writeError(w, security.NewError(security.CodeDeskE101, 400, "zoom must be between 25 and 200", nil))
+		return
+	}
+	raw, _ := json.Marshal(payload)
+	if err := security.WriteFileAtomic(filepath.Join(s.stateDir, "zoom.json"), raw, 0o600); err != nil {
+		s.writeError(w, security.NewError(security.CodeDeskE101, 500, "failed to save zoom preference", err))
+		return
+	}
+	s.writeJSON(w, http.StatusOK, payload)
 }
 
 func (s *Server) handleWorkspaceTree(w http.ResponseWriter, r *http.Request) {

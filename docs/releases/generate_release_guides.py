@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Generate printable HTML and Edge-rendered Walkthrough PDF guides for Groxy Desk releases.
+Generate printable HTML and Edge-rendered walkthrough guides for DataGrab and prior releases.
 Usage: python docs/releases/generate_release_guides.py [0.2.0]
 """
 import html
@@ -24,6 +24,9 @@ EDGE_CANDIDATES = [
 
 
 def find_browser() -> Path:
+    override = os.environ.get("DATAGRAB_GUIDE_BROWSER")
+    if override:
+        return Path(override).resolve(strict=True)
     for cand in EDGE_CANDIDATES:
         if cand and cand.exists():
             return cand
@@ -32,9 +35,90 @@ def find_browser() -> Path:
 
 def render_guide_html(version: str) -> str:
     v = html.escape(version)
-    body_class = "candidate-guide" if version in ("1.1.0", "1.2.0", "1.3.0", "1.3.1", "1.4.0", "1.4.1", "1.4.2", "1.5.0") else ""
+    datagrab = tuple(map(int, version.split("."))) >= (1, 6, 0)
+    product = "DataGrab" if datagrab else "Groxy Desk"
+    body_class = "candidate-guide" if datagrab or version in ("1.1.0", "1.2.0", "1.3.0", "1.3.1", "1.4.0", "1.4.1", "1.4.2", "1.5.0") else ""
     footer_text = f"Groxy Desk v{v} — Verified across Gate 1 (Go + govulncheck + grab check/format), Gate 2 (Pure Grex JS DOM/WCAG/ADR-025c), Gate 3 (GRAB-E401 + GROXY-SAFE-001 + DESK-E403/E409), and Gate 4 (Live E2E)."
-    if version == "1.5.0":
+    if datagrab:
+        install_text = f"Start {product} from the Start menu or choose the optional desktop shortcut during setup. Look for the emerald mark on the taskbar and in Alt+Tab."
+        workspace_text = "The left rail opens Database Studio, searches its schema, changes the theme, and opens the connection drawer."
+        connection_text = "Click the circled plus to open Connections."
+        browse_text = "Refresh reloads rows for the selected table or the schema when no table is open."
+        if version == "1.6.1":
+            install_text = f"Choose {product} {v} from the Start menu or select the optional desktop shortcut during setup. You can leave DataGrab 1.6.0 open. The new window appears as {product} {v} in Alt+Tab. Both versions can access saved connection profiles in the shared host state."
+        if version == "1.6.2":
+            install_text = f"Choose {product} {v} from the Start menu or select the optional desktop shortcut during setup. You can leave DataGrab 1.6.1 open. Both versions can access the same saved connections."
+            workspace_text = "The left rail opens Database Studio, Connections, and Settings. Use the title bar to switch themes."
+        startup_text = ""
+        if version == "1.6.2":
+            startup_text = "<p>DataGrab opens Database Studio by default. To change it, click the gear and choose an option under On startup.</p>"
+        if version in ("1.6.3", "1.6.4", "1.6.5", "1.6.6", "1.6.7", "1.6.8", "1.6.9"):
+            install_text = f"Choose {product} {v} from the Start menu or select the optional desktop shortcut during setup. DataGrab 1.6.2 can stay open. Each launcher uses its own WebView2 profile and can access the shared saved connections."
+            startup_text = '<p>Open On startup in Settings to set the default workspace, table, and zoom. Themes shows a thumbnail for each palette. Exports &amp; Imports sets workspace folders, and Uploads stores images you can apply as table icons.</p>'
+        if version in ("1.6.4", "1.6.5", "1.6.6", "1.6.7", "1.6.8", "1.6.9"):
+            install_text = f"Choose {product} {v} from the Start menu or select the optional desktop shortcut during setup. Earlier DataGrab windows can stay open. After each install or reinstall, the next launch opens the guided walkthrough. Finish or dismiss it to mark it complete."
+            if version == "1.6.9":
+                startup_text += "<p>Click the fullscreen button beside zoom or press <code>F11</code> to cycle through fullscreen with the titlebar, borderless fullscreen, and the original window. Press <code>Escape</code> to restore the original window from either fullscreen mode.</p>"
+            else:
+                startup_text += "<p>Click the fullscreen button beside zoom or press <code>F11</code> to enter or leave fullscreen. Replay the walkthrough from Help.</p>"
+        if version == "1.6.5":
+            workspace_text = "The left rail opens Database Studio, Connections, Uploads, and Settings. In the spreadsheet, use the arrows beside each column filter to sort. The title bar and Windows taskbar icons follow the selected theme."
+        if version in ("1.6.6", "1.6.7", "1.6.8"):
+            workspace_text = "Database Studio opens by default. Return to it using Data Grid View in the Database menu. The left rail opens Settings and Uploads. Toggle Columns from the spreadsheet toolbar."
+            connection_text = "Click the account button at the bottom of the left rail to open Database Connections."
+            browse_text = "Click a column header or the sort arrows inside its filter to sort A-Z. Click again for Z-A. Refresh after Redo reloads rows and keeps the selected column, filters, and sort."
+        connection_feedback = "Connect verifies the database, then the indicator turns green. Escape closes the drawer."
+        if version in ("1.6.7", "1.6.8", "1.6.9"):
+            startup_text += "<p>Fresh profiles start in Obsidian Teal. The window and taskbar icons follow the active theme.</p>"
+            connection_text = "Click Connections beside Help, or click the account button at the bottom of the left rail."
+            connection_feedback = (
+                "Click the saved connection card and choose a profile to load its settings. The live profile shows Current. "
+                "After editing, click Save(N), where N is the number of fields you changed. Check Confirm saving changes and click Save(N) again. "
+                "To remove a profile, click Delete, check Confirm deleting connection, then click Delete connection."
+            )
+            browse_text += " Drag an open table tab to reorder it. Use Share beside Refresh to export the current table or query results."
+        if version in ("1.6.8", "1.6.9"):
+            connection_feedback = (
+                "Saved Connections stays at the top while you scroll. Click Save(N), where N is the number of fields you changed, "
+                "then check Confirm saving changes to save them together. Click a picker field or its arrow to see options. "
+                "Use the eye inside the database password field to show or hide the password."
+            )
+            browse_text = (
+                "Drag an open table tab to reorder it. Export sits beside New Row. Choose Google Sheets or Google Docs "
+                "to copy the current results and open the editor in your default browser, then paste the results. "
+                "Click Re-dock to return a detached table to the main window."
+            )
+        if version == "1.6.9":
+            workspace_text = "Database Studio opens by default. The left rail opens Settings and Uploads. Toggle Columns from the spreadsheet toolbar."
+            connection_text = "Click the account button at the bottom of the left rail or the power button in the footer to open Database Connections."
+            browse_text += " Choose an open table again to switch to its existing tab or open a separate copy. Submissions shows the number of rows loaded."
+        body_sections = f"""
+  <header>
+    <h1>{product} v{v}</h1>
+    <p>Database Studio, table tabs, and the Windows workbench</p>
+  </header>
+  <main>
+    <section>
+      <h2>Install and open {product}</h2>
+      <p>Run <code>DataGrab-Setup-{v}.exe</code>. {install_text}</p>
+    </section>
+    <section>
+      <h2>Find your workspace</h2>
+      <p>The title bar opens Code Studio, Browser &amp; Radar, Grex Builder, and Fleet. Drag the blank space in the title bar to move the window. {workspace_text}</p>
+      {startup_text}
+    </section>
+    <section>
+      <h2>Connect and browse tables</h2>
+      <p>{connection_text} Choose a saved profile, or use General and SSH Tunnel to enter a new one. Save stores the profile. {connection_feedback}</p>
+      <p>Expand Tables in the schema pane and choose a table. Use its tab to return to it or × to close it. {browse_text} SQL opens its own query editors.</p>
+    </section>
+    <section>
+      <h2>Review changes and recover</h2>
+      <p>Select a cell or click Save to open the inspector. Review the proposed change and approve it when ready. The verified snapshot supports rollback. Switching connections clears the previous table tabs and their pending edits.</p>
+    </section>
+  </main>"""
+        footer_text = f"{product} v{v} | Windows desktop walkthrough"
+    elif version == "1.5.0":
         body_sections = f"""
   <header>
     <h1>Groxy Desk v{v}</h1>
@@ -561,7 +645,7 @@ groxy-deskd-windows-amd64.exe --addr 127.0.0.1:9490 --workspace C:\\path\\to\\pr
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <title>Groxy Desk v{v} — Walkthrough & Architecture Guide</title>
+  <title>{product} v{v} — Walkthrough & Architecture Guide</title>
   <style>
     @page {{
       size: Letter;
@@ -666,19 +750,23 @@ groxy-deskd-windows-amd64.exe --addr 127.0.0.1:9490 --workspace C:\\path\\to\\pr
 
 def main():
     version = sys.argv[1] if len(sys.argv) > 1 else "1.0.1"
+    guide_brand = "DataGrab" if tuple(map(int, version.split("."))) >= (1, 6, 0) else "Groxy-Desk"
+    guide_name = f"{guide_brand}-v{version}-Guide"
     PDF_DIR.mkdir(parents=True, exist_ok=True)
-    pdf_path = PDF_DIR / f"Groxy-Desk-v{version}-Guide.pdf"
+    pdf_path = PDF_DIR / f"{guide_name}.pdf"
     browser = find_browser()
     with tempfile.TemporaryDirectory(prefix="groxy-desk-guide-") as temp:
         staging = Path(temp)
-        html_path = (staging if version == "1.1.0" else HTML_DIR) / f"Groxy-Desk-v{version}-Guide.html"
+        html_path = (staging if version == "1.1.0" else HTML_DIR) / f"{guide_name}.html"
         html_path.parent.mkdir(parents=True, exist_ok=True)
         html_path.write_text(render_guide_html(version), encoding="utf-8")
         staged_pdf = staging / pdf_path.name
         cmd = [
             str(browser),
-            "--headless",
+            "--headless=new",
             "--disable-gpu",
+            "--no-first-run",
+            "--no-default-browser-check",
             "--no-pdf-header-footer",
             f"--user-data-dir={staging / 'profile'}",
             f"--print-to-pdf={staged_pdf}",

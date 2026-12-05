@@ -27,6 +27,29 @@ type ExportPageRequest struct {
 
 const exportLimit = 8 << 20
 
+// SaveDesktopExport saves an explicitly requested quick download into the configured workspace folder.
+func (m *Manager) SaveDesktopExport(ctx context.Context, dir, name string, body io.Reader) (string, error) {
+	if dir == "" || !filepath.IsLocal(name) || strings.ContainsAny(name, "/\\:") {
+		return "", invalidImport("choose a valid workspace export folder and file name", nil)
+	}
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".csv", ".tsv", ".sql", ".json", ".ndjson", ".xls", ".xml":
+	default:
+		return "", invalidImport("unsupported quick export format", nil)
+	}
+	if _, _, err := security.ConfineWorkspaceDir(m.workspaceRoot, dir); err != nil {
+		return "", err
+	}
+	_, relative, err := security.ConfineWorkspacePath(m.workspaceRoot, filepath.Join(dir, name))
+	if err != nil {
+		return "", err
+	}
+	return relative, m.writeExport(ctx, relative, func(writer io.Writer) error {
+		_, err := io.Copy(writer, body)
+		return err
+	})
+}
+
 type exportWriter struct {
 	dst  io.Writer
 	left int

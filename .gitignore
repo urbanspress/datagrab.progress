@@ -1,4 +1,5 @@
 dist/
+style backups/
 bin/
 *.exe
 *.out

@@ -26,13 +26,13 @@ WITH relations AS (
 	       CASE WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_index i
 	                         WHERE i.indrelid=r.oid AND i.indisprimary AND a.attnum=ANY(i.indkey))
 	            THEN '1' ELSE '0' END,
-	       COALESCE(pg_catalog.pg_get_expr(d.adbin,d.adrelid),''), '', a.attnum
+	       COALESCE(pg_catalog.pg_get_expr(d.adbin,d.adrelid),''), a.attgenerated::text || ':' || a.attidentity::text, a.attnum
 	FROM relations r
 	JOIN pg_catalog.pg_attribute a ON a.attrelid=r.oid AND a.attnum>0 AND NOT a.attisdropped
 	LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid=r.oid AND d.adnum=a.attnum
 	WHERE r.relkind IN ('r','p')
 	UNION ALL
-	SELECT 2, src.relname, a.attname, nt.nspname, dst.relname, b.attname, '', k.conname, cols.pos
+	SELECT 2, src.relname, a.attname, nt.nspname, dst.relname, b.attname, k.conname, k.conname, cols.pos
 	FROM relations src
 	JOIN pg_catalog.pg_constraint k ON k.conrelid=src.oid AND k.contype='f'
 	JOIN pg_catalog.pg_class dst ON dst.oid=k.confrelid
@@ -49,8 +49,23 @@ WITH relations AS (
 	SELECT 5, t.tgname, c.relname, '', '', '', '', c.relname, 0
 	FROM pg_catalog.pg_trigger t JOIN relations c ON c.oid=t.tgrelid
 	WHERE NOT t.tgisinternal
+	UNION ALL
+	SELECT 6, r.relname, k.conname, a.attname, k.contype::text, '', '', k.conname, cols.pos
+	FROM relations r JOIN pg_catalog.pg_constraint k ON k.conrelid=r.oid AND k.contype IN ('p','u')
+	CROSS JOIN LATERAL unnest(k.conkey) WITH ORDINALITY AS cols(attnum,pos)
+	JOIN pg_catalog.pg_attribute a ON a.attrelid=r.oid AND a.attnum=cols.attnum
+	UNION ALL
+	SELECT 7, dst.relname, ns.nspname, src.relname, a.attname, b.attname, k.conname, src.relname, cols.pos
+	FROM relations dst
+	JOIN pg_catalog.pg_constraint k ON k.confrelid=dst.oid AND k.contype='f'
+	JOIN pg_catalog.pg_class src ON src.oid=k.conrelid
+	JOIN pg_catalog.pg_namespace ns ON ns.oid=src.relnamespace AND ns.nspname<>$1
+	CROSS JOIN LATERAL unnest(k.conkey,k.confkey) WITH ORDINALITY AS cols(source,target,pos)
+	JOIN pg_catalog.pg_attribute a ON a.attrelid=src.oid AND a.attnum=cols.source
+	JOIN pg_catalog.pg_attribute b ON b.attrelid=dst.oid AND b.attnum=cols.target
+	WHERE pg_catalog.has_table_privilege(src.oid,'SELECT')
 )
-SELECT kind, name, field1, field2, field3, field4, field5
+SELECT kind, name, field1, field2, field3, field4, field5, sort_name
 FROM catalog ORDER BY kind, name, sort_name, position`
 
 const mariaCatalog = `
@@ -63,12 +78,14 @@ WITH base_tables AS (
 	SELECT 1, c.TABLE_NAME, c.COLUMN_NAME, c.COLUMN_TYPE,
 	       CASE WHEN c.IS_NULLABLE='YES' THEN '1' ELSE '0' END,
 	       CASE WHEN c.COLUMN_KEY='PRI' THEN '1' ELSE '0' END,
-	       COALESCE(c.COLUMN_DEFAULT,''), '', c.ORDINAL_POSITION
+	       CASE WHEN COALESCE(c.GENERATION_EXPRESSION,'') <> '' THEN c.GENERATION_EXPRESSION ELSE COALESCE(c.COLUMN_DEFAULT,'') END,
+	       CASE WHEN c.EXTRA LIKE '%VIRTUAL%' THEN 'v:' WHEN c.EXTRA LIKE '%STORED%' THEN 's:'
+	            WHEN c.EXTRA LIKE '%auto_increment%' THEN ':d' ELSE ':' END, c.ORDINAL_POSITION
 	FROM information_schema.COLUMNS c JOIN base_tables t ON t.TABLE_NAME=c.TABLE_NAME
 	WHERE c.TABLE_SCHEMA=DATABASE()
 	UNION ALL
 	SELECT 2, TABLE_NAME, COLUMN_NAME, REFERENCED_TABLE_SCHEMA, REFERENCED_TABLE_NAME,
-	       REFERENCED_COLUMN_NAME, '', CONSTRAINT_NAME, ORDINAL_POSITION
+	       REFERENCED_COLUMN_NAME, CONSTRAINT_NAME, CONSTRAINT_NAME, ORDINAL_POSITION
 	FROM information_schema.KEY_COLUMN_USAGE
 	WHERE TABLE_SCHEMA=DATABASE() AND REFERENCED_TABLE_NAME IS NOT NULL
 	UNION ALL
@@ -80,8 +97,20 @@ WITH base_tables AS (
 	UNION ALL
 	SELECT DISTINCT 5, TRIGGER_NAME, EVENT_OBJECT_TABLE, '', '', '', '', EVENT_OBJECT_TABLE, 0
 	FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE()
+	UNION ALL
+	SELECT 6, k.TABLE_NAME, k.CONSTRAINT_NAME, k.COLUMN_NAME,
+	       CASE WHEN c.CONSTRAINT_TYPE='PRIMARY KEY' THEN 'p' ELSE 'u' END,
+	       '', '', k.CONSTRAINT_NAME, k.ORDINAL_POSITION
+	FROM information_schema.KEY_COLUMN_USAGE k
+	JOIN information_schema.TABLE_CONSTRAINTS c USING (TABLE_SCHEMA, TABLE_NAME, CONSTRAINT_NAME)
+	WHERE k.TABLE_SCHEMA=DATABASE() AND c.CONSTRAINT_TYPE IN ('PRIMARY KEY','UNIQUE')
+	UNION ALL
+	SELECT 7, REFERENCED_TABLE_NAME, TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, REFERENCED_COLUMN_NAME,
+	       CONSTRAINT_NAME, TABLE_NAME, ORDINAL_POSITION
+	FROM information_schema.KEY_COLUMN_USAGE
+	WHERE REFERENCED_TABLE_SCHEMA=DATABASE() AND TABLE_SCHEMA<>DATABASE()
 )
-SELECT kind, name, field1, field2, field3, field4, field5
+SELECT kind, name, field1, field2, field3, field4, field5, sort_name
 FROM catalog ORDER BY kind, name, sort_name, position`
 
 type schemaObject struct {
@@ -96,7 +125,7 @@ type networkCatalog struct {
 }
 
 func inspectNetworkCatalog(ctx context.Context, db *sql.DB, engine, schema string) (networkCatalog, error) {
-	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	tx, err := beginBrowseTransaction(ctx, db, engine)
 	if err != nil {
 		return networkCatalog{}, err
 	}
@@ -120,7 +149,8 @@ func inspectNetworkCatalog(ctx context.Context, db *sql.DB, engine, schema strin
 		var kind int
 		var name string
 		var f [5]string
-		if err := rows.Scan(&kind, &name, &f[0], &f[1], &f[2], &f[3], &f[4]); err != nil {
+		var sortName string
+		if err := rows.Scan(&kind, &name, &f[0], &f[1], &f[2], &f[3], &f[4], &sortName); err != nil {
 			return networkCatalog{}, err
 		}
 		switch kind {
@@ -129,14 +159,31 @@ func inspectNetworkCatalog(ctx context.Context, db *sql.DB, engine, schema strin
 		case 1:
 			table := tables[name]
 			if table != nil {
-				table.Columns = append(table.Columns, ColumnMeta{
+				column := ColumnMeta{
 					Name: f[0], Type: f[1], Nullable: f[2] == "1", PrimaryKey: f[3] == "1", DefaultVal: f[4],
-				})
+				}
+				generated, identity, _ := strings.Cut(sortName, ":")
+				switch generated {
+				case "s":
+					column.Generated = "stored"
+				case "v":
+					column.Generated = "virtual"
+				}
+				if column.Generated != "" {
+					column.ComputedExpression, column.DefaultVal = column.DefaultVal, ""
+				}
+				switch identity {
+				case "a":
+					column.Identity = "always"
+				case "d":
+					column.Identity = "default"
+				}
+				table.Columns = append(table.Columns, column)
 			}
 		case 2:
 			if table := tables[name]; table != nil {
 				table.ForeignKeys = append(table.ForeignKeys, ForeignKeyMeta{
-					Column: f[0], RefSchema: f[1], RefTable: f[2], RefColumn: f[3],
+					Column: f[0], RefSchema: f[1], RefTable: f[2], RefColumn: f[3], Constraint: f[4],
 				})
 			}
 		case 3:
@@ -147,6 +194,26 @@ func inspectNetworkCatalog(ctx context.Context, db *sql.DB, engine, schema strin
 			result.views = append(result.views, schemaObject{Name: name})
 		case 5:
 			result.triggers = append(result.triggers, schemaObject{Name: name, Table: f[0]})
+		case 6:
+			if table := tables[name]; table != nil {
+				if f[2] == "p" {
+					if table.PrimaryKey == nil {
+						table.PrimaryKey = &KeyMeta{Name: f[0]}
+					}
+					table.PrimaryKey.Columns = append(table.PrimaryKey.Columns, f[1])
+				} else {
+					appendUniqueColumn(&table.UniqueConstraints, f[0], f[1])
+				}
+			}
+		case 7:
+			if table := tables[name]; table != nil {
+				table.IncomingKeys = append(table.IncomingKeys, IncomingForeignKey{
+					Schema: f[0], Table: f[1],
+					ForeignKeyMeta: ForeignKeyMeta{
+						Column: f[2], RefSchema: schema, RefTable: name, RefColumn: f[3], Constraint: f[4],
+					},
+				})
+			}
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -163,6 +230,15 @@ func inspectNetworkCatalog(ctx context.Context, db *sql.DB, engine, schema strin
 		return networkCatalog{}, err
 	}
 	return result, tx.Commit()
+}
+
+// Catalog rows arrive in key and column order.
+func appendUniqueColumn(keys *[]KeyMeta, name, column string) {
+	if len(*keys) == 0 || (*keys)[len(*keys)-1].Name != name {
+		*keys = append(*keys, KeyMeta{Name: name})
+	}
+	last := &(*keys)[len(*keys)-1]
+	last.Columns = append(last.Columns, column)
 }
 
 func batchCatalogRowCounts(ctx context.Context, tx *sql.Tx, engine, schema string, tables []TableSchema) error {

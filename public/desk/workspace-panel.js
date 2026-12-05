@@ -184,7 +184,7 @@ export function createWorkspacePanelNode(store, actions, doc = globalThis.docume
                   options: [
                     { value: "app", label: "Standard GRAB App (app)" },
                     { value: "cms-stack", label: "GrabLab CMS Stack (cms-stack)" },
-                    { value: "ai-stack", label: "Groxy AI Stack (ai-stack)" },
+                    { value: "ai-stack", label: "Grex AI Stack (ai-stack)" },
                   ],
                 },
               },

@@ -71,16 +71,16 @@ type HostRecord struct {
 
 // DNSPlanRequest configures email-safe A/AAAA/CNAME DNS updates for a domain.
 type DNSPlanRequest struct {
-	Domain           string       `json:"domain"`
-	RootDomain       string       `json:"root_domain,omitempty"`
-	Subdomain        string       `json:"subdomain,omitempty"`
-	TargetIPv4       string       `json:"target_ip,omitempty"`
-	TargetIPv6       string       `json:"target_ipv6,omitempty"`
-	CNAMETarget      string       `json:"cname_target,omitempty"`
-	ConfigureWWW     bool         `json:"configure_www,omitempty"`
-	TTL              string       `json:"ttl,omitempty"`
-	ExistingRecords  []HostRecord `json:"existing_records,omitempty"`
-	SimulatedDropMX  bool         `json:"simulated_drop_mx,omitempty"` // test/guard rail hook if caller tries dropping MX
+	Domain          string       `json:"domain"`
+	RootDomain      string       `json:"root_domain,omitempty"`
+	Subdomain       string       `json:"subdomain,omitempty"`
+	TargetIPv4      string       `json:"target_ip,omitempty"`
+	TargetIPv6      string       `json:"target_ipv6,omitempty"`
+	CNAMETarget     string       `json:"cname_target,omitempty"`
+	ConfigureWWW    bool         `json:"configure_www,omitempty"`
+	TTL             string       `json:"ttl,omitempty"`
+	ExistingRecords []HostRecord `json:"existing_records,omitempty"`
+	SimulatedDropMX bool         `json:"simulated_drop_mx,omitempty"` // test/guard rail hook if caller tries dropping MX
 }
 
 // DNSApplyRequest applies a verified DNS plan using single-use GROXY-SAFE-001 approval_token.
@@ -95,13 +95,13 @@ type DNSApplyRequest struct {
 
 // HTTPSPreflightRequest verifies DNS convergence before allowing ACME issuance.
 type HTTPSPreflightRequest struct {
-	Domain         string   `json:"domain"`
-	ExpectedIPv4   string   `json:"expected_ip"`
-	ExpectedIPv6   string   `json:"expected_ipv6,omitempty"`
-	EdgeProxy      string   `json:"edge_proxy,omitempty"`
-	UpstreamPort   string   `json:"upstream_port,omitempty"`
-	ObservedIPs    []string `json:"observed_ips,omitempty"` // optional deterministic resolver override
-	ResolverHost   string   `json:"resolver_host,omitempty"`
+	Domain       string   `json:"domain"`
+	ExpectedIPv4 string   `json:"expected_ip"`
+	ExpectedIPv6 string   `json:"expected_ipv6,omitempty"`
+	EdgeProxy    string   `json:"edge_proxy,omitempty"`
+	UpstreamPort string   `json:"upstream_port,omitempty"`
+	ObservedIPs  []string `json:"observed_ips,omitempty"` // optional deterministic resolver override
+	ResolverHost string   `json:"resolver_host,omitempty"`
 }
 
 // HTTPSApplyRequest configures Caddy, Nginx+Certbot, or Cloudflare Tunnel after propagation preflight.
@@ -207,14 +207,14 @@ func (m *Manager) SaveVault(req VaultSaveRequest) (map[string]any, error) {
 	}
 
 	return map[string]any{
-		"ok":                true,
-		"encrypted":         true,
-		"cipher_format":     "AES-256-GCM (v1:...)",
-		"api_user_masked":   security.MaskSecret("user_", user),
-		"api_key_masked":    security.MaskSecret("nc_", apiKey),
-		"client_ip_masked":  security.MaskSecret("ip_", clientIP),
-		"sandbox":           req.Sandbox,
-		"updated_at":        v.UpdatedAt,
+		"ok":               true,
+		"encrypted":        true,
+		"cipher_format":    "AES-256-GCM (v1:...)",
+		"api_user_masked":  security.MaskSecret("user_", user),
+		"api_key_masked":   security.MaskSecret("nc_", apiKey),
+		"client_ip_masked": security.MaskSecret("ip_", clientIP),
+		"sandbox":          req.Sandbox,
+		"updated_at":       v.UpdatedAt,
 	}, nil
 }
 
@@ -301,17 +301,17 @@ func (m *Manager) PlanDNS(ctx context.Context, req DNSPlanRequest) (map[string]a
 	}
 
 	return map[string]any{
-		"ok":                     true,
-		"domain":                 fqdn,
-		"root_domain":            rootDomain,
-		"target_key":             targetKey,
-		"preserved_email_count":  strconv.Itoa(preservedCount),
-		"existing_records":       existing,
-		"proposed_records":       next,
-		"diffs":                  diffs,
-		"snapshot":               snap,
-		"approval_token":         appr.Token,
-		"plain_summary":          fmt.Sprintf("DNS plan ready for %s: %d email/service record(s) verified byte-identical; snapshot %s captured.", fqdn, preservedCount, snap.SnapshotID),
+		"ok":                    true,
+		"domain":                fqdn,
+		"root_domain":           rootDomain,
+		"target_key":            targetKey,
+		"preserved_email_count": strconv.Itoa(preservedCount),
+		"existing_records":      existing,
+		"proposed_records":      next,
+		"diffs":                 diffs,
+		"snapshot":              snap,
+		"approval_token":        appr.Token,
+		"plain_summary":         fmt.Sprintf("DNS plan ready for %s: %d email/service record(s) verified byte-identical; snapshot %s captured.", fqdn, preservedCount, snap.SnapshotID),
 	}, nil
 }
 
@@ -884,18 +884,25 @@ func (m *Manager) decryptVault() (decryptedCreds, error) {
 	}, nil
 }
 
+func (m *Manager) Refresh() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.loadVault()
+}
+
 func (m *Manager) loadVault() error {
 	path := filepath.Join(m.stateDir, vaultFileName)
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
+			m.vault = nil
 			return nil
 		}
 		return err
 	}
 	var v storedVault
 	if err := json.Unmarshal(raw, &v); err != nil {
-		return nil
+		return err
 	}
 	m.vault = &v
 	return nil
@@ -906,12 +913,8 @@ func (m *Manager) saveVaultLocked() error {
 	if err != nil {
 		return err
 	}
-	tmp := filepath.Join(m.stateDir, vaultFileName+".tmp")
 	dest := filepath.Join(m.stateDir, vaultFileName)
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, dest)
+	return security.WriteFileAtomic(dest, raw, 0o600)
 }
 
 func parseDomainParts(domainRaw, rootRaw, subRaw string) (fqdn, rootDomain, sld, tld, sub string, err error) {

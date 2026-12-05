@@ -26,13 +26,13 @@ func setupTestBridge(t *testing.T, ollamaURL string) (*Bridge, *workspace.Manage
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Groxy Desk Sample Workspace View</title>
+  <title>DataGrab Sample Workspace View</title>
   <meta name="description" content="Sample semantic Grex JS v1.0.0 workspace template verified by Groxy AI deterministic audit rules." />
   <link rel="canonical" href="http://127.0.0.1:9490/" />
 </head>
 <body>
   <header>
-    <h1>Groxy Desk Workbench</h1>
+    <h1>DataGrab Workbench</h1>
     <nav aria-label="Primary"><a href="/docs">Docs</a></nav>
   </header>
   <main>
@@ -125,7 +125,7 @@ func TestGroxySafe001ApprovalTargetMismatchReplayAndRestore(t *testing.T) {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Groxy Desk Updated Semantic Page</title>
+  <title>DataGrab Updated Semantic Page</title>
   <meta name="description" content="Updated clean Pure Grex JS v1.0.0 semantic page verified after approval token authorization." />
   <link rel="canonical" href="http://127.0.0.1:9490/" />
 </head>

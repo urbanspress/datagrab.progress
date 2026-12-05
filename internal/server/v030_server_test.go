@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	groxydesk "groxy-desk"
 	"groxy-desk/internal/security"
 
 	"golang.org/x/crypto/ssh"
@@ -20,10 +21,10 @@ func TestV030FleetDBStudioDNSAndAuthorHTTPRoutes(t *testing.T) {
 	srv, wsDir, _ := setupTestServer(t)
 	sess := srv.Session()
 
-	// 1. /_health reports v1.5.0
+	// 1. /_health reports active groxydesk.Version
 	respH, _, rawH := doAPIReq(t, http.MethodGet, sess.URL+"/_health", "", "", nil)
-	if respH.StatusCode != http.StatusOK || !strings.Contains(rawH, `"1.5.0"`) {
-		t.Fatalf("expected v1.5.0 /_health, got %d %s", respH.StatusCode, rawH)
+	if respH.StatusCode != http.StatusOK || !strings.Contains(rawH, `"`+groxydesk.Version+`"`) {
+		t.Fatalf("expected %s /_health, got %d %s", groxydesk.Version, respH.StatusCode, rawH)
 	}
 
 	// 2. Fleet auth + CSRF + SSH pin verification + Site DNA + Deploy Plan/Apply + Replay guard
@@ -84,9 +85,29 @@ func TestV030FleetDBStudioDNSAndAuthorHTTPRoutes(t *testing.T) {
 		t.Fatalf("GET /api/db/schema failed: %d %v %s", rSchema.StatusCode, objSchema, rawSchema)
 	}
 
-	rWriteErr, objWriteErr, _ := doAPIReq(t, http.MethodPost, sess.URL+"/api/db/query", sess.BearerToken, sess.CSRFToken, map[string]any{
+	query := map[string]any{
 		"target": map[string]any{"engine": "sqlite", "sqlite_path": "data/studio.db"},
-		"sql":    "DROP TABLE catalog",
+		"sql": `WITH RECURSIVE sequence(id) AS (
+			SELECT 1 UNION ALL SELECT id + 1 FROM sequence WHERE id < 105
+		) SELECT 9007199254740993 + id AS exact_id FROM sequence`,
+	}
+	queryURL := sess.URL + "/api/db/query"
+	capped, cappedResult, _ := doAPIReq(t, http.MethodPost, queryURL, sess.BearerToken, sess.CSRFToken, query)
+	if capped.StatusCode != http.StatusOK || cappedResult["row_count"] != "100" || cappedResult["truncated"] != true {
+		t.Fatalf("expected the default 100-row cap, got %d %v", capped.StatusCode, cappedResult)
+	}
+	query["unlimited_rows"] = true
+	unlimited, fullResult, _ := doAPIReq(t, http.MethodPost, queryURL, sess.BearerToken, sess.CSRFToken, query)
+	if unlimited.StatusCode != http.StatusOK || fullResult["row_count"] != "105" || fullResult["truncated"] != false {
+		t.Fatalf("expected the unlimited query to return all 105 rows, got %d %v", unlimited.StatusCode, fullResult)
+	}
+	if last := fullResult["rows"].([]any)[104].(map[string]any)["exact_id"]; last != "9007199254741098" {
+		t.Fatalf("unlimited query lost exact integer precision: %v", last)
+	}
+	rWriteErr, objWriteErr, _ := doAPIReq(t, http.MethodPost, sess.URL+"/api/db/query", sess.BearerToken, sess.CSRFToken, map[string]any{
+		"target":         query["target"],
+		"sql":            "DROP TABLE catalog",
+		"unlimited_rows": true,
 	})
 	if rWriteErr.StatusCode != http.StatusForbidden || objWriteErr["error"].(map[string]any)["code"] != security.CodeDeskE406 {
 		t.Fatalf("expected 403 DESK-E406 on DROP TABLE in read-only runner, got %d %v", rWriteErr.StatusCode, objWriteErr)

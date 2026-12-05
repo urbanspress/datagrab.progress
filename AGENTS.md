@@ -1,12 +1,12 @@
-# AGENTS.md — Groxy Desk
+# AGENTS.md — DataGrab
 
-**Groxy Desk** (`urbanspress/groxy-desk.progress` / `urbanspress/groxy-desk.stable`, local directory `C:\Development\groxy-desk`) is the Native Windows WebView2 + **`Grex JS v1.0.0`** Desktop Vibe-Coding IDE, Local `Grisp` (`grab.exe`) Multi-Worker Supervisor, Unified **`Groxy AI`** + `grab mcp` Studio, and **Step 5** (`grabman` + `Grabtaculous` + `Gashboard`) Bridge for **Step 6 of the Post-1.0 GRAB Ecosystem**.
+**DataGrab** (`urbanspress/datagrab.progress` / `urbanspress/datagrab.stable`, local directory `C:\Development\datagrab.progress`) is the Native Windows WebView2 + **`Grex JS v1.0.0`** Desktop Vibe-Coding IDE, Local `Grisp` (`grab.exe`) Multi-Worker Supervisor, Unified **`Groxy AI`** + `grab mcp` Studio, and **Step 5** (`grabman` + `Grabtaculous` + `Gashboard`) Bridge for **Step 6 of the Post-1.0 GRAB Ecosystem**.
 
 ---
 
 ## 1. Core Invariants & Upstream Scope
 1. **Read [`GROXY-DESK-EXPERT.md`](GROXY-DESK-EXPERT.md) first** before drafting any specification, editing any file, or reviewing any pull request.
-2. **Respect Frozen Upstream Contracts:** Build **Groxy Desk** strictly on top of the frozen `v1.x` ecosystem baselines:
+2. **Respect Frozen Upstream Contracts:** Build **DataGrab** strictly on top of the frozen `v1.x` ecosystem baselines:
    - **GRAB `v1.1.0`** (`grab serve`, `grab check`, `grab format`, `grab migrate`, `grab mcp`, `use crypto`, `use env`)
    - **Grex JS `v1.0.0`** (`grex.elements.json`, `auditAccessibility()`, `computeContrastRatio()`, zero wrapper-`<div>` reactive signals)
    - **GrabLab CMS `v1.0.1`** (`grab mcp` CMS tools, `status_enforced: "draft"`, `SITE-CONTEXT.md`)
@@ -15,7 +15,8 @@
    - **`grabman v1.0.0`**, **Grabtaculous `v1.0.0`**, and **Gashboard `v1.0.0`** (Step 5 scaffolder, doctor, lockfile, `--read-only` fleet rollout, SSH DB tunnels, Visual DB Manager, Namecheap DNS + Auto-HTTPS)
    Never duplicate upstream compiler internals or fork frozen upstream contracts inside `groxy-desk`.
 3. **Loopback-Only & Zero Shell Interpolation (`ADR-005`, `ADR-017`):** Bind strictly to `127.0.0.1` (`127.0.0.1:9490`), authenticate local bridge calls via constant-time bearer token + `X-CSRF-Token`, spawn all subprocesses via structured `argv` slices only, and enforce `GRAB-E401` workspace confinement.
-4. **Pure `Grex JS v1.0.0` Zero-`<div>` IDE UI:** All Groxy Desk templates and UI modules MUST satisfy `divCount === 0`, `innerHTMLWriteCount === 0`, zero `eval()` / `new Function()`, zero unsafe URLs, `100%` WCAG AA (`>= 4.5:1` Light & Dark), and exact `ADR-025c` base-10 numeric wire preservation.
+4. **Pure `Grex JS v1.0.0` Zero-`<div>` IDE UI:** All DataGrab templates and UI modules MUST satisfy `divCount === 0`, `innerHTMLWriteCount === 0`, zero `eval()` / `new Function()`, zero unsafe URLs, `100%` WCAG AA (`>= 4.5:1` Light & Dark), and exact `ADR-025c` base-10 numeric wire preservation.
+5. **Single-Source-of-Truth UI Icon Registry:** All UI icons MUST be registered and instantiated exclusively from `public/desk/desk-icons.js` (never scattered inline `<svg>` strings), and unit tests MUST assert semantic icon class/registry keys rather than brittle raw path strings.
 
 ---
 
@@ -23,22 +24,23 @@
 - **PostgreSQL-First Production Rule.** Target native Ubuntu PostgreSQL 16+ (including 18) with Redis 8.2 for multi-worker production. MariaDB remains a supported compatibility target. Use workspace-confined SQLite files only for zero-config, single-node development and test fixtures. SQLite has no native TCP listener.
 - **Live Stable Tag Verification Rule.** Before citing a stable tag in any `HANDOFF.md` or specification, verify the relevant repository’s `stable/main` against `git ls-remote stable refs/heads/main`. Refresh the tracking ref and tags if needed, then run `git describe --tags --abbrev=0 stable/main` in that repository. If live verification fails, leave the stable version unconfirmed.
 - **Spec-First Approval Gate:** Do NOT write `groxy-desk` application code (Go, GRAB, C/Win32/WebView2, or JS) until the active milestone specification (starting with `specifications/GROXY-DESK-SPEC-001.md`) has been reviewed and explicitly approved by the project owner.
-- **Plain-English User Communication:** The project owner directs development in plain English. Always explain IDE workflows, local `Grisp` workers, `Groxy AI` actions, and fleet/database bridges simply without unnecessary jargon. Handle all file edits, git commands, and terminal verification directly.
+- **Plain-English User Communication:** The project owner directs development in plain English. Always explain IDE workflows, local `Grisp` workers, `Grex AI` actions, and fleet/database bridges simply without unnecessary jargon. Handle all file edits, git commands, and terminal verification directly.
 - **No Unapproved Commits/Pushes:** Do not commit, push, or publish releases without explicit project-owner approval (explicitly requested repository bootstraps excepted).
 - **Mandatory Test & Lint Gate:** Before marking any implementation milestone complete or requesting release promotion:
   1. Run `go build ./...`, `go vet ./...`, `go test -count=1 ./...`, and `govulncheck ./...` on the Go loopback host daemon and desktop launcher (`0` errors, `0` vulnerabilities).
   2. Run `grab check` and `grab format` parity checks on all `.grab` / `.grab.html` files.
   3. Verify `divCount === 0`, `innerHTMLWriteCount === 0`, zero unsafe URLs, `100%` `auditAccessibility()` pass (Light & Dark `>= 4.5:1`), and `ADR-025c` numeric fidelity across all UI views (`node --test tests/*.test.js`).
-  4. Run the full cross-layer integration suite verifying `Groxy Desk` + `GRAB v1.1.0` + `Grex JS v1.0.0` + `grabman v1.0.0` with **100% passing results**.
+  4. Run the full cross-layer integration suite verifying `DataGrab` + `GRAB v1.1.0` + `Grex JS v1.0.0` + `grabman v1.0.0` with **100% passing results**.
+- **Default Theme & Taskbar Icon Parity Gate.** Whenever `DEFAULT_INSTALL_THEME` changes, the Windows packaging pipeline MUST regenerate the embedded `.ico` and `.syso` from the selected palette’s accent before compiling the launcher. The top-level window MUST apply the active theme’s small and large `HICON` via `WM_SETICON` during `WM_CREATE` and on theme switches. Automated tests MUST assert pixel-color parity between `DEFAULT_INSTALL_THEME` and the compiled icon resource at each size. Verify a fresh install and a live theme switch in the Windows taskbar. [Windows theme and icon verification](docs/TESTING.md#windows-theme-and-icon-verification)
 
 ---
 
 ## 3. Two-Repository Workflow & Release Protection
 - **Repository Roles:**
-  - `origin` (`https://github.com/urbanspress/groxy-desk.progress.git`): Active development repository for specifications, drafts, work-in-progress checkpoints, and milestone commits.
-  - `stable` (`https://github.com/urbanspress/groxy-desk.stable.git`): Production release repository for 100% verified milestone releases only.
-- **Strict `stable` Protection:** All AI agents and models MUST push work-in-progress commits, unapproved specs, and partial checkpoints ONLY to `origin` (`urbanspress/groxy-desk.progress`). Pushing to `stable` (`urbanspress/groxy-desk.stable`) is strictly forbidden unless the milestone is 100% `Complete` in `docs/ROADMAP.md`, all verification gates pass 100%, and `HANDOFF.md` records no pending milestone tasks.
-- **Synchronized Releases & Inno Setup Installers:** Whenever a completed milestone (`v0.1.0` onward) is promoted to `stable`, push `main` and annotated version tags in strict ascending chronological order to both `origin` and `stable`, build `Groxy-Desk-Setup-<X.Y.Z>.exe` (Inno Setup `.exe` only, never `.msi`) + `SHA256SUMS.txt`, generate `docs/releases/pdf/Groxy-Desk-v<X.Y.Z>-Guide.pdf`, and publish matching GitHub Releases + assets on **both** repositories (`urbanspress/groxy-desk.progress` and `urbanspress/groxy-desk.stable`).
+  - `origin` (`https://github.com/urbanspress/datagrab.progress.git`): Active development repository for specifications, drafts, work-in-progress checkpoints, and milestone commits.
+  - `stable` (`https://github.com/urbanspress/datagrab.stable.git`): Production release repository for 100% verified milestone releases only.
+- **Strict `stable` Protection:** All AI agents and models MUST push work-in-progress commits, unapproved specs, and partial checkpoints ONLY to `origin` (`urbanspress/datagrab.progress`). Pushing to `stable` (`urbanspress/datagrab.stable`) is strictly forbidden unless the milestone is 100% `Complete` in `docs/ROADMAP.md`, all verification gates pass 100%, and `HANDOFF.md` records no pending milestone tasks.
+- **Synchronized Releases & Inno Setup Installers:** Whenever a completed milestone (`v0.1.0` onward) is promoted to `stable`, push `main` and annotated version tags in strict ascending chronological order to both `origin` and `stable`, build `DataGrab-Setup-<X.Y.Z>.exe` (Inno Setup `.exe` only, never `.msi`) + `SHA256SUMS.txt`, generate `docs/releases/pdf/DataGrab-v<X.Y.Z>-Guide.pdf`, and publish matching GitHub Releases + assets on **both** repositories (`urbanspress/datagrab.progress` and `urbanspress/datagrab.stable`).
 
 ### SemVer (MAJOR.MINOR.PATCH) & 7-Layer Ecosystem Compatibility Matrix Standard
 1. **Strict `MAJOR.MINOR.PATCH` Semantic Versioning (`ADR-027c`):**
@@ -54,7 +56,7 @@
 ````markdown
 ### Release Type & Affected Layers
 - **Release Version & SemVer Tier:** `v<X.Y.Z>` (`PRE-1.0 v0.x.y` | `PATCH 1.0.x — Non-Breaking Bug/Security/Audit Patch` | `MINOR 1.x.0 — Backwards-Compatible Feature Release`)
-- **Affected Layer(s):** `Groxy Desk` (`urbanspress/groxy-desk`)
+- **Affected Layer(s):** `DataGrab` (`urbanspress/groxy-desk`)
 - **Neighboring Layer Upgrade Required?** `No — 100% drop-in compatible`
 
 | Ecosystem Layer | Repository | Required Version Range | Touched in This Release? | Neighbor Upgrade Required? |
@@ -71,8 +73,8 @@
 ### Mandatory Milestone Snapshot & Codex Handoff Rule
 - **Ecosystem Snapshot & Codex Handoff Sync:** At the end of every milestone (before closing the milestone, handing off between agents, or pushing release promotions), every agent MUST run:
   ```powershell
-  powershell -ExecutionPolicy Bypass -File C:\Development\GRAB\scripts\sync-notebook-sources.ps1
-  powershell -ExecutionPolicy Bypass -File C:\Development\GRAB\scripts\generate-codex-handoff.ps1
+  powershell -ExecutionPolicy Bypass -File C:\Development\grab.progress\scripts\sync-notebook-sources.ps1
+  powershell -ExecutionPolicy Bypass -File C:\Development\grab.progress\scripts\generate-codex-handoff.ps1
   ```
   so `C:\Development\ECOSYSTEM-SNAPSHOT.md` and `C:\Development\CODEX-HANDOFF.md` always reflect the latest Git branches, commits, tags, `AGENTS.md`, `*-EXPERT.md`, `HANDOFF.md`, `docs\ROADMAP.md`, and `specifications\*.md` across all discovered `C:\Development\*` repositories.
 
@@ -95,3 +97,13 @@ At milestone boundaries and before high-risk audits, pause and identify the next
 - Use the stage matrix for multi-package work. Gemini 3.8 Flash, OpenCode, Cline and Kilo Code must read `GROXY-DESK-EXPERT.md` first, edit one Go package or JS module at a time and immediately verify it with `go test -count=1 ./<package>` or `node --test`.
 - After two unsuccessful attempts on Hydrogen (Extra) or Orchestrator (Argon), record the attempts in `HANDOFF.md` and hand off to OpenAI Codex. Revert only the failed attempt’s edits and ask the owner first if that would affect pre-existing work.
 - Record the incoming agent in `HANDOFF.md` under **Current Owner**, with the next task and pending checks. On pickup, read `GROXY-DESK-EXPERT.md`, `AGENTS.md` and `HANDOFF.md`, verify the applicable baseline and continue.
+
+---
+
+## 5. Zero-Waste Agent Execution Rules
+1. **Native File Editing Only (No PowerShell Here-Strings):** Never edit source or test files using multi-line PowerShell `@' ... '@` inline Python/Node replacement scripts. Always use the IDE's native file edit/write tools directly.
+2. **Single-Source-of-Truth Icons (`public/desk/desk-icons.js`):** All UI `<svg>` icons MUST be registered and instantiated exclusively from `public/desk/desk-icons.js` using pure DOM `createElementNS` helpers (`innerHTMLWriteCount === 0`). Unit tests MUST assert semantic icon class/registry keys rather than brittle raw SVG coordinate strings.
+3. **Version-Agnostic Unit Tests:** Never hardcode version numbers (e.g., `1.6.8`, `1.6.9`) or build dates in unit tests; always read the active version dynamically from the app's version constant/metadata.
+4. **Ephemeral Ports in Local Tests:** All network/tunnel integration tests MUST bind ephemeral ports (`127.0.0.1:0`) or dynamically skip busy ports held by a side-by-side running DataGrab instance without requiring WSL workarounds.
+5. **Fast Inner-Loop Verification:** During active edits, run fast targeted unit tests first (`node --test tests/unit_*.test.js` and targeted `go test`), and run the heavy native WebView2 + installer packaging suite once at final verification.
+6. **Default Theme & Taskbar Icon Parity Gate:** Whenever `DEFAULT_INSTALL_THEME` changes, regenerate the embedded `.ico`/`.syso` from the active theme's accent palette at build time, apply runtime `WM_SETICON` on `WM_CREATE` and live theme switches, and verify pixel parity in automated tests.

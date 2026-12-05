@@ -1,11 +1,16 @@
-"""Verify native dumps and Desk's pinned HTTP recovery on disposable databases."""
+"""Verify database recovery and GrabLab media sync on disposable services."""
 
 import argparse
 import hashlib
+import json
 import os
 import secrets
+import shutil
+import socket
 import subprocess
+import tempfile
 import time
+import urllib.request
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
@@ -156,11 +161,75 @@ def desk_api_round_trip():
         )
 
 
+def media_library_round_trip():
+    root = Path(__file__).resolve().parents[1]
+    grab = root.parent / "GRAB" / "dist" / "grab-windows-amd64.exe"
+    cms = root.parent / "grablab-cms"
+    with tempfile.TemporaryDirectory(prefix="datagrab-grablab-") as tmp, database("postgres", publish=True) as (run, client, port):
+        stage = Path(tmp)
+        uploads = stage / "uploads"
+        uploads.mkdir()
+        env = dict(os.environ, CGO_ENABLED="0", GROXY_DESK_TEST_POSTGRES_PORT=port,
+                   GROXY_DESK_TEST_GRABLAB_UPLOADS=str(uploads), GRABLAB_UPLOAD_DIR=str(uploads),
+                   GRABLAB_MASTER_KEY="fixture-master-key-only-0123456789", DESK_FIXTURE_DB_PASSWORD=PASSWORD)
+        subprocess.run(["go", "test", "-count=1", "-v", "./internal/dbstudio", "-run", "^TestPinnedPostgresGoWriteAndRecovery$"],
+                       cwd=root, env=env, timeout=180, check=True)
+
+        # Keep the real DataGrab-written row and copy the verified SFTP bytes
+        # into the frozen app's upload directory. Migrate the remaining CMS
+        # tables around the retained media table in this disposable database.
+        run(*client, DATABASE, data=b"DROP TABLE users CASCADE;")
+        config = stage / "grab.data.json"
+        config.write_text(json.dumps({"connections": {"main": {"driver": "postgres", "host": "127.0.0.1", "port": int(port),
+                                                                  "database": DATABASE, "user": "postgres",
+                                                                  "password_env": "DESK_FIXTURE_DB_PASSWORD", "tls": "disabled"}}}), encoding="utf-8")
+        for directory in ("src", "migrations", "public", "themes"):
+            shutil.copytree(cms / directory, stage / directory)
+        shutil.copyfile(cms / "grab.platform.json", stage / "grab.platform.json")
+        migration = sorted((stage / "migrations").glob("*_postgres.grab"))[-1]
+        subprocess.run([grab, "migrate", "--db-config", config, "--allow-db", "main:migrate", migration],
+                       cwd=stage, env=env, timeout=30, check=True)
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            address = f"127.0.0.1:{probe.getsockname()[1]}"
+        payload, = uploads.glob("*.b64")
+        args = [grab, "serve", "--addr", address, "--db-config", config, "--allow-db", "main:read-write",
+                "--platform-config", "grab.platform.json", "--allow-cache", "cms:read-write", "--allow-cache", "cms:limit",
+                "--allow-env", "GRABLAB_MASTER_KEY,GRABLAB_UPLOAD_DIR", "--allow-read", stage, "--allow-write", uploads,
+                "--static", "public", "src/app.grab"]
+        with subprocess.Popen(args, cwd=stage, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as server:
+            try:
+                for _ in range(100):
+                    if server.poll() is not None:
+                        raise RuntimeError(server.stdout.read())
+                    try:
+                        with urllib.request.urlopen(f"http://{address}/media/1/{payload.stem}", timeout=2) as response:
+                            body = response.read()
+                            assert response.status == 200 and response.headers["Content-Type"] == "image/png", response.headers
+                            assert response.headers["X-GrabLab-Payload-Encoding"] == "base64", response.headers
+                            assert response.headers["ETag"].strip('"') == hashlib.sha256(body).hexdigest(), response.headers
+                            assert body == payload.read_bytes()
+                            print("Frozen GrabLab public media route returned the saved payload and matching SHA-256.", flush=True)
+                        return
+                    except urllib.error.HTTPError:
+                        raise
+                    except urllib.error.URLError:
+                        time.sleep(0.1)
+                raise RuntimeError("GrabLab fixture did not start")
+            finally:
+                if server.poll() is None:
+                    server.terminate()
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--desk-api", action="store_true", help="also exercise the Desk recovery endpoints (requires PostgreSQL 18 pg_dump on PATH)")
+    parser.add_argument("--media-library", action="store_true", help="verify the PostgreSQL fallback, SFTP, and frozen GrabLab public media route")
     args = parser.parse_args()
-    postgres_round_trip()
-    mariadb_partial_ddl_round_trip()
+    if not args.media_library or args.desk_api:
+        postgres_round_trip()
+        mariadb_partial_ddl_round_trip()
     if args.desk_api:
         desk_api_round_trip()
+    if args.media_library:
+        media_library_round_trip()

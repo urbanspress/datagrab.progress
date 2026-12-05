@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { auditDom, isExactGrabWireString } from "../public/grex/grex.js";
 import { mountGroxyDeskWorkbench } from "../public/desk/workbench.js";
-import { createDomShim } from "./helpers/dom-shim.js";
+import { createDomShim, openMenuCommand, openPaletteCommand } from "./helpers/dom-shim.js";
 
 test("v0.3.0 Fleet, DB Studio, Namecheap DNS/HTTPS and Author panels enforce Pure Grex, ADR-025c and single-use safety", async () => {
   const shim = createDomShim("light");
@@ -18,6 +18,7 @@ test("v0.3.0 Fleet, DB Studio, Namecheap DNS/HTTPS and Author panels enforce Pur
     dnsApplied: false,
     authorApplied: false,
   };
+  let rowInserted = false;
 
   const mockApi = {
     hasSession: () => true,
@@ -69,19 +70,30 @@ test("v0.3.0 Fleet, DB Studio, Namecheap DNS/HTTPS and Author panels enforce Pur
         },
       ],
     }),
+    dbSchema: async () => ({ tables: [{ name: "books", schema: "main", columns: [] }] }),
     dbRows: async () => {
       const rows = [
         { id: "1", isbn: "9780143127550", price: "19.99", word_count: "9007199254740993" },
       ];
+      if (rowInserted) rows.push({ id: "2", isbn: null, price: null, word_count: null });
       calls.dbRows = rows;
       return {
         ok: true,
         table: "books",
         page: "1",
         total_pages: "1",
-        total_rows: "1",
+        total_rows: String(rows.length),
         rows,
       };
+    },
+    dbMutatePlan: async ({ sql }) => {
+      assert.equal(sql, 'INSERT INTO "main"."books" DEFAULT VALUES;');
+      return { approval_token: "insert-approval", plain_summary: "Verified the recovery snapshot." };
+    },
+    dbMutateApply: async ({ approval_token }) => {
+      assert.equal(approval_token, "insert-approval");
+      rowInserted = true;
+      return { snapshot_id: "snap_insert", affected_rows: "1" };
     },
     dnsVaultSave: async () => {
       calls.dnsVaultSaved = true;
@@ -153,10 +165,25 @@ test("v0.3.0 Fleet, DB Studio, Namecheap DNS/HTTPS and Author panels enforce Pur
   assert.equal(calls.fleetPlan, 1);
   assert.equal(calls.fleetAppliedToken, "groxy-appr-fleet-99");
 
-  await root.querySelector("#db-rows-btn").click();
+  await (await openPaletteCommand(root, "Refresh / Inspect Schema")).click();
+  await root.querySelector("#db-add-table-tab-btn").click();
+  await root.querySelector("#desk-db-table-picker .desk-tree-item").click();
   const dbPanelText = root.querySelector("#desk-db-studio-panel").textContent;
   assert.equal(dbPanelText.includes("9007199254740993"), true);
   assert.equal(isExactGrabWireString("9007199254740993"), true);
+  const gridRows = () => root.querySelector("#db-subpanel-data .desk-grid-table tbody").children.length;
+  assert.equal(gridRows(), 1);
+  assert.equal(root.querySelector("#db-new-row-btn").hasAttribute("disabled"), true);
+  await root.querySelector("#desk-rail-user-btn").click();
+  const editReady = root.querySelector("#db-conn-edit-ready");
+  editReady.checked = true;
+  await editReady.dispatchEvent({ type: "change", target: editReady });
+  await root.querySelector("#db-conn-close-btn").click();
+  await root.querySelector("#db-new-row-btn").click();
+  await (await openMenuCommand(root, "file", "Save Changes")).click();
+  assert.equal(gridRows(), 1);
+  await root.querySelector("#db-mutate-apply-btn").click();
+  assert.equal(gridRows(), 2);
 
   await root.querySelector("#dns-plan-btn").click();
   assert.equal(root.querySelector("#desk-dns-panel").textContent.includes("preserve-byte-identical"), true);

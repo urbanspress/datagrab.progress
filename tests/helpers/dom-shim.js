@@ -3,6 +3,14 @@
  * Tracks every innerHTML write attempt explicitly via innerHTMLWriteCount.
  */
 
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __shimDir = path.dirname(fileURLToPath(import.meta.url));
+const versionGoSource = fs.readFileSync(path.resolve(__shimDir, "../../version.go"), "utf8");
+export const APP_VERSION = versionGoSource.match(/var\s+Version\s*=\s*"([^"]+)"/)?.[1] || "local";
+
 class ShimTextNode {
   constructor(text, ownerDocument) {
     this.nodeType = 3;
@@ -46,7 +54,7 @@ class ShimElement {
     this.parentNode = null;
     this.listeners = new Map();
     this.style = new ShimStyle();
-    this._value = "";
+    this._value = undefined;
   }
 
   get id() {
@@ -66,10 +74,7 @@ class ShimElement {
   }
 
   get value() {
-    if (this.attributes.has("value") && this._value === "") {
-      return this.attributes.get("value");
-    }
-    return this._value;
+    return this._value ?? this.attributes.get("value") ?? "";
   }
 
   set value(v) {
@@ -122,6 +127,12 @@ class ShimElement {
 
   removeAttribute(name) {
     this.attributes.delete(String(name).toLowerCase());
+  }
+
+  toggleAttribute(name, force = !this.hasAttribute(name)) {
+    if (force && !this.hasAttribute(name)) this.setAttribute(name, "");
+    else if (!force) this.removeAttribute(name);
+    return Boolean(force);
   }
 
   appendChild(child) {
@@ -188,6 +199,7 @@ class ShimElement {
     if (!eventObj.target) {
       eventObj.target = this;
     }
+    eventObj.currentTarget = this;
     if (typeof eventObj.preventDefault !== "function") {
       eventObj.preventDefault = () => {};
     }
@@ -206,7 +218,23 @@ class ShimElement {
   focus() {
     if (this.ownerDocument) {
       this.ownerDocument.activeElement = this;
+      this.dispatchEvent({ type: "focus" });
+      this.ownerDocument.dispatchEvent({ type: "focusin", target: this });
     }
+  }
+
+  blur() {
+    if (this.ownerDocument?.activeElement === this) {
+      this.ownerDocument.activeElement = this.ownerDocument.body;
+    }
+  }
+
+  closest(selector) {
+    const parts = selector.split(",").map((part) => part.trim());
+    for (let element = this; element?.nodeType === 1; element = element.parentNode) {
+      if (parts.some((part) => matchesSimpleSelector(element, part))) return element;
+    }
+    return null;
   }
 
   showModal() {
@@ -308,6 +336,7 @@ function matchesAtom(el, atom) {
 
 export function createDomShim(initialTheme = "light") {
   const counter = { innerHTMLWriteCount: 0 };
+  const documentEvents = new ShimElement("document", null, counter);
   const doc = {
     readyState: "complete",
     documentElement: null,
@@ -333,10 +362,14 @@ export function createDomShim(initialTheme = "light") {
     querySelectorAll(sel) {
       return doc.documentElement.querySelectorAll(sel);
     },
+    addEventListener: documentEvents.addEventListener.bind(documentEvents),
+    removeEventListener: documentEvents.removeEventListener.bind(documentEvents),
+    dispatchEvent: documentEvents.dispatchEvent.bind(documentEvents),
   };
   doc.documentElement = new ShimElement("html", doc, counter);
   doc.documentElement.setAttribute("lang", "en");
   doc.documentElement.setAttribute("data-grex-theme", initialTheme);
+  doc.documentElement.setAttribute("data-desk-version", APP_VERSION);
   doc.body = new ShimElement("body", doc, counter);
   doc.documentElement.appendChild(doc.body);
   return {
@@ -345,4 +378,16 @@ export function createDomShim(initialTheme = "light") {
       return counter.innerHTMLWriteCount;
     },
   };
+}
+
+export async function openMenuCommand(root, menu, label) {
+  const trigger = root.querySelector(`#desk-menu-${menu}`);
+  await trigger.click();
+  return root.querySelectorAll(`#${trigger.id}-popup button[role="menuitem"]`)
+    .find((button) => button.querySelector("span")?.textContent === label);
+}
+
+export async function openPaletteCommand(root, label) {
+  await (await openMenuCommand(root, "tools", "Command Palette")).click();
+  return root.querySelectorAll(".desk-command-results button").find((button) => button.textContent === label);
 }

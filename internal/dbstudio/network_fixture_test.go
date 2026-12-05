@@ -39,8 +39,10 @@ func TestPinnedDatabaseCatalogs(t *testing.T) {
 				t.Fatalf("invalid fixture port %q", configuredPort)
 			}
 			var delayed atomic.Bool
+			var forwarded atomic.Int64
 			forward := testfixture.ForwardLoopback(uint32(port))
 			sshEndpoint := testfixture.PinnedSSHWithSFTP(t, uint32(port), func(ch ssh.Channel) {
+				forwarded.Add(1)
 				forward(catalogFixtureChannel{Channel: ch, delayed: &delayed})
 			})
 			req := OpenTunnelRequest{Engine: fixture.engine, SSHHost: "127.0.0.1", SSHPort: sshEndpoint.Port,
@@ -78,7 +80,7 @@ func TestPinnedDatabaseCatalogs(t *testing.T) {
 			}
 			for _, statement := range []string{
 				"CREATE TABLE authors (id BIGINT PRIMARY KEY, name VARCHAR(80) NOT NULL)",
-				"CREATE TABLE books (id BIGINT PRIMARY KEY, author BIGINT, price DECIMAL(12,2) NOT NULL, FOREIGN KEY (author) REFERENCES authors(id))",
+				"CREATE TABLE books (id BIGINT PRIMARY KEY, author BIGINT, price DECIMAL(12,2) NOT NULL, FOREIGN KEY (author) REFERENCES authors(id), CONSTRAINT books_author_price UNIQUE (author, price))",
 				"CREATE INDEX books_by_author ON books(author)",
 				"INSERT INTO authors VALUES (1,'Ada')",
 				"INSERT INTO books VALUES (9007199254740993,1,0.00)",
@@ -96,12 +98,31 @@ func TestPinnedDatabaseCatalogs(t *testing.T) {
 				len(tables[1].Indexes) < 2 || len(tables[1].ForeignKeys) != 1 || tables[1].ForeignKeys[0].RefTable != "authors" {
 				t.Fatalf("unexpected %s catalog: %+v", fixture.engine, tables)
 			}
+			if books := tables[1]; books.PrimaryKey == nil || fmt.Sprint(books.PrimaryKey.Columns) != "[id]" ||
+				len(books.UniqueConstraints) != 1 || books.UniqueConstraints[0].Name != "books_author_price" ||
+				fmt.Sprint(books.UniqueConstraints[0].Columns) != "[author price]" {
+				t.Fatalf("unexpected %s structure: %+v", fixture.engine, books)
+			}
+			beforeBrowse := forwarded.Load()
+			preview, err := m.BrowseRows(ctx, RowsRequest{Target: target, Table: "books", Page: "1", Limit: "100", Preview: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, counted := preview["total_rows"]; counted || fmt.Sprint(preview["rows"]) != "[map[author:1 id:9007199254740993 price:0.00]]" {
+				t.Fatalf("unexpected %s preview: %v", fixture.engine, preview)
+			}
 			output, err := m.BrowseRows(ctx, RowsRequest{Target: target, Table: "books", Page: "1", Limit: "10"})
 			if err != nil {
 				t.Fatal(err)
 			}
 			if got := fmt.Sprint(output["rows"]); got != "[map[author:1 id:9007199254740993 price:0.00]]" {
 				t.Fatalf("lost exact %s row: %v", fixture.engine, got)
+			}
+			if _, err := m.BrowseRows(ctx, RowsRequest{Target: target, Table: "authors", Page: "1", Limit: "10"}); err != nil {
+				t.Fatal(err)
+			}
+			if got := forwarded.Load() - beforeBrowse; got != 0 {
+				t.Fatalf("table reads opened %d forwarded database connections after the schema warmed the pool", got)
 			}
 			verifyNetworkExports(t, ctx, m, target)
 			verifyCrossDialectCompare(t, ctx, m, target)

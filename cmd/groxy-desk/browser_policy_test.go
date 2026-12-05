@@ -73,6 +73,20 @@ func TestBrowserPaneExactOriginAndWorkbenchMessages(t *testing.T) {
 		`{"type":"win_close","url":""}`,
 		`{"type":"win_minimize","width":0}`,
 		`{"type":"win_toggle_maximize","handle":1}`,
+		`{"type":"win_dev_tools","script":"alert(1)"}`,
+		`{"type":"win_zoom_in","factor":2}`,
+		`{"type":"win_new_window","url":"https://example.org"}`,
+		`{"type":"win_theme_accent","accent":"red"}`,
+		`{"type":"win_theme_accent","accent":"#aabbcc","url":""}`,
+		`{"type":"win_undock_table","url":"https://example.org","spreadsheet":{"conn":"fixture","db":"library","table":"books"}}`,
+		`{"type":"win_undock_table","spreadsheet":{"conn":"fixture","db":"library","table":"books","password":"secret"}}`,
+		`{"type":"win_undock_table","spreadsheet":{"conn":"fixture","db":"library","table":"books\n"}}`,
+		`{"type":"win_redock_table","spreadsheet":{"conn":"fixture","db":"library","table":"books"}}`,
+		`{"type":"groxy-browser-inspect","url":"https://example.com"}`,
+		`{"type":"open_google_export","url":"https://docs.google.com.example.com/document/create?title=Books"}`,
+		`{"type":"open_google_export","url":"https://docs.google.com/document/create?title=Books&next=https%3A%2F%2Fexample.com"}`,
+		`{"type":"open_google_export","url":"https://docs.google.com/document/create?title=Books&title=Other"}`,
+		`{"type":"open_google_export","url":"https://docs.google.com/document/d/books/edit?title=Books"}`,
 	} {
 		if _, ok := decodePaneCommand(message); ok {
 			t.Errorf("unsupported message accepted: %s", message)
@@ -84,7 +98,28 @@ func TestBrowserPaneExactOriginAndWorkbenchMessages(t *testing.T) {
 	if _, ok := decodePaneCommand(`{"type":"groxy-browser-capture"}`); !ok {
 		t.Fatal("fixed selection capture rejected")
 	}
-	for _, action := range []string{"win_minimize", "win_toggle_maximize", "win_close"} {
+	for _, editor := range []string{"document", "spreadsheets"} {
+		link := "https://docs.google.com/" + editor + "/create?title=Books%20%26%20More"
+		if command, ok := decodePaneCommand(`{"type":"open_google_export","url":"` + link + `"}`); !ok || command.URL != link {
+			t.Errorf("Google export URL rejected: %s", link)
+		}
+	}
+	if command, ok := decodePaneCommand(`{"type":"win_theme_accent","accent":"#d98a4e"}`); !ok || command.Accent != "#d98a4e" {
+		t.Fatal("valid theme accent rejected")
+	}
+	command, ok := decodePaneCommand(`{"type":"win_undock_table","spreadsheet":{"conn":"fixture","db":"library & archive","table":"books#1","tunnel":"private-id"}}`)
+	if !ok {
+		t.Fatal("valid spreadsheet command rejected")
+	}
+	address := command.Spreadsheet.address(base)
+	if address != base+"/?detached=1&conn=fixture&db=library+%26+archive&table=books%231" || trustedWorkbenchSource(address, base) {
+		t.Fatalf("unexpected detached address or main window trust: %s", address)
+	}
+	for _, action := range []string{
+		"win_minimize", "win_toggle_maximize", "win_close", "win_new_window", "win_toggle_fullscreen", "win_exit_fullscreen", "win_dev_tools",
+		"win_zoom_in", "win_zoom_out", "win_zoom_reset", "groxy-browser-inspect",
+		"groxy-help-documentation", "groxy-help-changelog",
+	} {
 		if command, ok := decodePaneCommand(`{"type":"` + action + `"}`); !ok || command.Type != action {
 			t.Errorf("valid window action rejected: %s", action)
 		}

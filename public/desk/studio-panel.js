@@ -19,7 +19,7 @@ export const VIEWPORT_PRESETS = Object.freeze({
 });
 
 /**
- * Derive a strict non-wildcard origin allowlist for local Grisp workers and Groxy Desk.
+ * Derive a strict non-wildcard origin allowlist for local Grisp workers and DataGrab.
  */
 export function buildAllowedPreviewOrigins(baseUrl = "", workers = []) {
   const origins = new Set();

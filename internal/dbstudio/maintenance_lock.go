@@ -27,7 +27,11 @@ func writeFenceUnavailable(message string, err error) error {
 }
 
 func acquireMaintenanceLock(ctx context.Context, scope networkScope) (*maintenanceLock, error) {
-	session, err := scope.tunnel.sshClient.NewSession()
+	client := scope.tunnel.sshClient.Load()
+	if client == nil {
+		return nil, errors.New("pinned SSH connection is reconnecting")
+	}
+	session, err := client.NewSession()
 	if err != nil {
 		return nil, err
 	}
@@ -43,7 +47,7 @@ func acquireMaintenanceLock(ctx context.Context, scope networkScope) (*maintenan
 	return lock, nil
 }
 
-func openMaintenanceLock(session *ssh.Session, engine, database string) (*maintenanceLock, error) {
+func openSFTP(session *ssh.Session) (*sftp.Client, error) {
 	stdin, err := session.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -55,7 +59,11 @@ func openMaintenanceLock(session *ssh.Session, engine, database string) (*mainte
 	if err := session.RequestSubsystem("sftp"); err != nil {
 		return nil, err
 	}
-	client, err := sftp.NewClientPipe(stdout, stdin)
+	return sftp.NewClientPipe(stdout, stdin)
+}
+
+func openMaintenanceLock(session *ssh.Session, engine, database string) (*maintenanceLock, error) {
+	client, err := openSFTP(session)
 	if err != nil {
 		return nil, err
 	}

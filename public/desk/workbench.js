@@ -1,17 +1,22 @@
 /**
- * Pure Grex JS v1.0.0 Main IDE Workbench Entrypoint for Groxy Desk v1.5.0.
- * Zero wrapper elements, zero raw DOM writes, zero unsafe script calls, sole Groxy AI identity.
+ * Pure Grex JS v1.0.0 Main IDE Workbench Entrypoint for DataGrab.
+ * Zero wrapper elements, zero raw DOM writes, zero unsafe script calls, sole Grex AI identity.
  */
-import { ForEach, Icon, effect, renderNode, signal } from "../grex/grex.js";
+import { ForEach, Modal, batch, effect, renderNode, signal } from "../grex/grex.js";
 import { createDeskApiClient } from "./api-client.js";
 import { createAuthorPanelNode } from "./author-panel.js";
 import { createDBStudioPanelNode } from "./db-studio-panel.js";
-import { deskIcon } from "./desk-icons.js";
+import { mountDeskTooltips } from "./desk-tooltips.js";
+import { datagrabBadge, deskControlIcon, deskIcon, deskRailWatermark } from "./desk-icons.js";
+import { createDeskMenus } from "./desk-menus.js";
 import { createRadarPanelNode } from "./radar-panel.js";
 import { createDNSPanelNode } from "./dns-panel.js";
 import { createFleetPanelNode } from "./fleet-panel.js";
 import { createGroxySidebarNode } from "./groxy-agent.js";
+import { createOnboardingTour } from "./onboarding-tour.js";
 import { createScorecardPanelNode } from "./scorecard-panel.js";
+import { createSettingsPanel, DEFAULT_STARTUP_WORKSPACE, readDeskSettings, readStartupTable, resetDeskSettings, saveSetting, SPECIFIC_WORKSPACES,
+  STARTUP_CATEGORY, STARTUP_ZOOM_PRESETS } from "./settings-panel.js";
 import {
   buildAllowedPreviewOrigins,
   createStudioPanelNode,
@@ -19,37 +24,47 @@ import {
   renderPreviewTree,
 } from "./studio-panel.js";
 import { createSupervisorPanelNode } from "./supervisor-panel.js";
-import { applyDeskTheme, resolveInitialTheme } from "./theme.js";
+import { DEFAULT_DESK_THEME, DESK_THEMES, applyDeskTheme, deskThemeFavorite, deskThemeSwatch, normalizeThemeMode, preferredDeskTheme, previewDeskTheme,
+  resetDeskTheme, resolveDeskPalette, resolveInitialTheme } from "./theme.js";
 import { createWorkspacePanelNode } from "./workspace-panel.js";
 
+export const DESK_BUILD_DATE = "2026-12-02";
 const STUDIO_MODES = ["database", "browser", "code"];
 const STUDIO_SET = new Set(STUDIO_MODES);
 const STUDIO_STORAGE_KEY = "groxy_desk_active_studio";
+const STARTUP_SPLASH_MS = 4200;
+const QUICK_THEME_IDS = Object.keys(DESK_THEMES).slice(0, 21);
+const WORKSPACE_TARGETS = { grex: "#desk-preview-surface", fleet: "#desk-fleet-panel" };
+const isWorkspace = (name) => Object.hasOwn(SPECIFIC_WORKSPACES, name);
+const ZOOM_STORAGE_KEY = "datagrab.zoom.last";
+const ZOOM_POLICY_KEY = "datagrab.zoom.policy";
+const FIXED_ZOOM_KEY = "datagrab.zoom.fixed";
+const LEGACY_ZOOM_KEY = "groxy_desk_ui_zoom";
+const ZOOM_STEPS = [25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200];
+const ZOOM_PRESETS = [50, 75, 100, 125, 150, 175, 200];
+const ZOOM_MIN = ZOOM_STEPS[0];
+const ZOOM_MAX = ZOOM_STEPS.at(-1);
+const ZOOM_DEFAULT = 100;
 
 export function parseStudioHash(rawHash) {
   const m = /^#studio=(database|browser|code)$/.exec(String(rawHash || "").trim());
   return m ? m[1] : "";
 }
 
-function resolveInitialStudio(options, win) {
+function resolveInitialWorkspace(options, win, startupWorkspace, lastWorkspace) {
   if (options && STUDIO_SET.has(options.initialStudio)) {
     return options.initialStudio;
   }
-  const fromHash = win && win.location ? parseStudioHash(win.location.hash) : "";
-  if (fromHash) {
-    return fromHash;
+  if (isWorkspace(startupWorkspace)) return startupWorkspace;
+  try {
+    const saved = win?.sessionStorage?.getItem(STUDIO_STORAGE_KEY);
+    if (isWorkspace(saved)) return saved;
+    const last = win?.localStorage?.getItem(STUDIO_STORAGE_KEY);
+    if (isWorkspace(last)) return last;
+  } catch {
+    // Ignore storage failures in restricted contexts.
   }
-  if (win && win.sessionStorage && typeof win.sessionStorage.getItem === "function") {
-    try {
-      const saved = win.sessionStorage.getItem(STUDIO_STORAGE_KEY);
-      if (STUDIO_SET.has(saved)) {
-        return saved;
-      }
-    } catch {
-      // Ignore storage failures in restricted contexts.
-    }
-  }
-  return "code";
+  return isWorkspace(lastWorkspace) ? lastWorkspace : DEFAULT_STARTUP_WORKSPACE;
 }
 
 const DEFAULT_STYLE_PACKS = [
@@ -74,12 +89,84 @@ const DEFAULT_BLUEPRINTS = [
 export function mountGroxyDeskWorkbench(rootEl, options = {}) {
   const doc = options.document || globalThis.document;
   const win = options.window || globalThis.window;
+  const version = doc.documentElement.getAttribute("data-desk-version") || "local";
+  const onboardingSeenKey = `datagrab.onboarding.v${version}.done`;
   const webview = win?.chrome?.webview;
+  const detached = new URLSearchParams(win?.location?.search).get("detached") === "1";
   const nativeWindow = signal(false);
   const maximized = signal(false);
+  const nativeFullscreen = signal(0);
+  const documentFullscreen = signal(0);
+  const fullscreenMode = () => nativeFullscreen.get() || documentFullscreen.get();
+  const fullscreenIcons = [
+    deskControlIcon(doc, "fullscreenExpand"),
+    deskIcon(doc, "fullscreenTitlebar", "desk-icon-fullscreen-windowed", "20px"),
+    deskIcon(doc, "fullscreenBorderless", "desk-icon-fullscreen-borderless", "20px"),
+  ];
+  const settingsCategory = signal(STARTUP_CATEGORY);
+  const themePickerOpen = signal(false);
+  const layoutRedo = [];
   if (!rootEl) {
     throw new Error("mountGroxyDeskWorkbench requires a root DOM element.");
   }
+
+  const zoomPercent = signal(ZOOM_DEFAULT);
+  const zoomMenuOpen = signal(false);
+  let zoomDirty = false;
+  let zoomSync = Promise.resolve();
+  const readLocal = (key) => {
+    try { return win?.localStorage?.getItem(key); } catch { return null; }
+  };
+  const saveLocal = (key, value) => {
+    try { win?.localStorage?.setItem(key, String(value)); } catch { /* The desktop host can still persist it. */ }
+  };
+  let hostDesktop = {};
+  try {
+    hostDesktop = JSON.parse(doc.documentElement.getAttribute("data-desk-preferences") || "{}") || {};
+  } catch {
+    // Static workbench previews may have no desktop preferences.
+  }
+  const zoomPolicy = signal((readLocal(ZOOM_POLICY_KEY) ?? hostDesktop.zoom_policy) === "fixed" ? "fixed" : "remember");
+  const fixedZoom = signal([Number(readLocal(FIXED_ZOOM_KEY)), hostDesktop.fixed_zoom]
+    .find((zoom) => STARTUP_ZOOM_PRESETS.includes(zoom)) ?? ZOOM_DEFAULT);
+  const validZoom = (zoom) => Number.isInteger(zoom) && zoom >= ZOOM_MIN && zoom <= ZOOM_MAX;
+  const lastZoom = [readLocal(ZOOM_STORAGE_KEY), readLocal(LEGACY_ZOOM_KEY), doc.documentElement.getAttribute("data-desk-zoom")]
+    .map(Number).find(validZoom) ?? ZOOM_DEFAULT;
+
+  function persistLastZoom() {
+    if (!zoomDirty || !webview || !apiClient.hasSession() || !apiClient.setZoom) return;
+    zoomDirty = false;
+    const percent = zoomPercent.peek();
+    zoomSync = zoomSync.then(() => apiClient.setZoom(percent)).catch(() => {});
+  }
+
+  function setZoom(value, persist = true) {
+    const percent = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, Math.round(value)));
+    doc.documentElement.style.setProperty("--desk-ui-zoom", String(percent / 100));
+    zoomPercent.set(percent);
+    if (persist) {
+      saveLocal(ZOOM_STORAGE_KEY, percent);
+      zoomDirty = true;
+      persistLastZoom();
+    }
+  }
+
+  function stepZoom(direction) {
+    const current = zoomPercent.peek();
+    const next = direction > 0 ? ZOOM_STEPS.find((percent) => percent > current) :
+      ZOOM_STEPS.findLast((percent) => percent < current);
+    if (next !== undefined) setZoom(next);
+  }
+
+  function zoomFromWheel(event) {
+    if (!event.deltaY) return;
+    event.preventDefault();
+    stepZoom(-Math.sign(event.deltaY));
+  }
+  saveLocal(ZOOM_STORAGE_KEY, lastZoom);
+  saveLocal(ZOOM_POLICY_KEY, zoomPolicy.peek());
+  saveLocal(FIXED_ZOOM_KEY, fixedZoom.peek());
+  setZoom(zoomPolicy.peek() === "fixed" ? fixedZoom.peek() : lastZoom, false);
 
   const apiClient =
     options.apiClient ||
@@ -90,9 +177,59 @@ export function mountGroxyDeskWorkbench(rootEl, options = {}) {
       fetchImpl: options.fetchImpl,
     });
 
+  const preferences = readDeskSettings(win);
+  const exportFolder = signal(readLocal("datagrab.folders.exports") ?? hostDesktop.export_folder ?? "");
+  const importFolder = signal(readLocal("datagrab.folders.imports") ?? hostDesktop.import_folder ?? "");
+  const setDesktopPreference = async (patch) => {
+    if (apiClient.hasSession() && apiClient.setDesktopPreferences) return apiClient.setDesktopPreferences(patch);
+    return patch;
+  };
+  const changeZoomPolicy = (policy, preset = fixedZoom.peek()) => {
+    zoomPolicy.set(policy);
+    fixedZoom.set(preset);
+    saveLocal(ZOOM_POLICY_KEY, policy);
+    saveLocal(FIXED_ZOOM_KEY, preset);
+    return setDesktopPreference({ zoom_policy: policy, fixed_zoom: preset });
+  };
+  const setTransferFolder = async (kind, path) => {
+    const key = kind === "exports" ? "export_folder" : "import_folder";
+    const updated = await setDesktopPreference({ [key]: path.trim() });
+    (kind === "exports" ? exportFolder : importFolder).set(updated[key]);
+    saveLocal(`datagrab.folders.${kind}`, updated[key]);
+  };
+  const hostPreference = (key) => doc.documentElement.getAttribute(`data-desk-${key}-workspace`);
+  const startupWorkspace = [preferences.startupWorkspace, hostPreference("startup")]
+    .find((name) => name === "last" || isWorkspace(name)) || DEFAULT_STARTUP_WORKSPACE;
+  const specificStartupWorkspace = [startupWorkspace, preferences.specificStartupWorkspace, hostPreference("specific")]
+    .find(isWorkspace) || DEFAULT_STARTUP_WORKSPACE;
+  const initialWorkspace = resolveInitialWorkspace(options, win, startupWorkspace, hostPreference("last"));
+  let startupSync = Promise.resolve();
+  let tunnelListRevision = 0;
+  const persistStartup = (patch) => {
+    if (webview && apiClient.hasSession() && apiClient.setStartup) {
+      startupSync = startupSync.then(() => apiClient.setStartup(patch)).catch(() => {});
+    }
+  };
+  let themeRevision = 0;
+  let themeSync = Promise.resolve();
+  let favoriteThemeSync = Promise.resolve();
+  let previewedTheme = null;
+  const favoriteThemes = hostDesktop.favorite_themes ?? preferences.favoriteThemes;
   const store = {
-    themeMode: signal(resolveInitialTheme(doc)),
-    activeStudio: signal(resolveInitialStudio(options, win)),
+    themeMode: signal(resolveDeskPalette(doc.documentElement.getAttribute("data-desk-theme")) || resolveInitialTheme(doc, win)),
+    favoriteThemes: signal(Array.isArray(favoriteThemes)
+      ? favoriteThemes.filter((id) => Object.hasOwn(DESK_THEMES, id)) : []),
+    activeStudio: signal(WORKSPACE_TARGETS[initialWorkspace] ? "code" : initialWorkspace),
+    settingsActive: signal(false),
+    startupWorkspace: signal(startupWorkspace),
+    specificStartupWorkspace: signal(specificStartupWorkspace),
+    startupTable: signal(readStartupTable(win, doc.documentElement.getAttribute("data-desk-startup-table"))),
+    zoomPolicy,
+    fixedZoom,
+    exportFolder,
+    importFolder,
+    dbColumnsByDefault: signal(preferences["desk-default-columns-pane"] !== false),
+    dbSQLWrap: signal(preferences["desk-wrap-sql"] !== false),
     sessionReady: signal(apiClient.hasSession()),
     treeEntries: signal(options.initialEntries || []),
     activePath: signal(options.initialActivePath || "src/desk.grab"),
@@ -122,31 +259,35 @@ export function mountGroxyDeskWorkbench(rootEl, options = {}) {
     fleetDeployPlan: signal(null),
     dbConnections: signal([]),
     dbTunnels: signal([]),
-    dbSidebarCollapsed: signal(false),
+    dbDrawerOpen: signal(false),
+    dbConnectionStatus: signal(""),
     codeSidebarCollapsed: signal(false),
     browserStatus: signal({ origin: "", message: "" }),
     browserSelection: signal(null),
     browserBrand: signal(null),
     groxyPrompt: signal(""),
-    commandSearch: signal(""),
     dnsPlan: signal(null),
     httpsPlan: signal(null),
     authorPlan: signal(null),
     ollamaStatus: signal(null),
   };
 
-  function setActiveStudio(nextStudio, persist = true) {
+  function setActiveStudio(nextStudio, persist = true, workspace = nextStudio) {
     if (!STUDIO_SET.has(nextStudio)) {
       return false;
     }
-    store.activeStudio.set(nextStudio);
+    closeThemePicker();
+    batch(() => {
+      store.activeStudio.set(nextStudio);
+      store.settingsActive.set(false);
+    });
     if (persist) {
-      if (win && win.sessionStorage && typeof win.sessionStorage.setItem === "function") {
-        try {
-          win.sessionStorage.setItem(STUDIO_STORAGE_KEY, nextStudio);
-        } catch {
-          // Ignore storage failures in restricted contexts.
-        }
+      persistStartup({ last: workspace });
+      try {
+        win?.sessionStorage?.setItem(STUDIO_STORAGE_KEY, workspace);
+        win?.localStorage?.setItem(STUDIO_STORAGE_KEY, workspace);
+      } catch {
+        // Ignore storage failures in restricted contexts.
       }
       if (win && win.location) {
         try {
@@ -160,35 +301,6 @@ export function mountGroxyDeskWorkbench(rootEl, options = {}) {
       }
     }
     return true;
-  }
-
-  function handleTablistKeydown(ev) {
-    const key = ev && ev.key;
-    if (!key) return;
-    const current = store.activeStudio.peek();
-    const idx = Math.max(0, STUDIO_MODES.indexOf(current));
-    let nextIdx = null;
-    if (key === "ArrowRight" || key === "ArrowDown") {
-      nextIdx = (idx + 1) % STUDIO_MODES.length;
-    } else if (key === "ArrowLeft" || key === "ArrowUp") {
-      nextIdx = (idx - 1 + STUDIO_MODES.length) % STUDIO_MODES.length;
-    } else if (key === "Home") {
-      nextIdx = 0;
-    } else if (key === "End") {
-      nextIdx = STUDIO_MODES.length - 1;
-    }
-    if (nextIdx === null) return;
-    if (typeof ev.preventDefault === "function") {
-      ev.preventDefault();
-    }
-    const targetStudio = STUDIO_MODES[nextIdx];
-    setActiveStudio(targetStudio);
-    if (doc && typeof doc.querySelector === "function") {
-      const targetBtn = doc.querySelector(`#desk-tab-${targetStudio}`);
-      if (targetBtn && typeof targetBtn.focus === "function") {
-        targetBtn.focus();
-      }
-    }
   }
 
   async function refreshTree(dir = ".") {
@@ -238,18 +350,27 @@ export function mountGroxyDeskWorkbench(rootEl, options = {}) {
     return list;
   }
 
-  async function hydrateWorkspace() {
-    if (!apiClient.hasSession()) return;
-    store.sessionReady.set(true);
+  async function hydrateTheme() {
+    const revision = themeRevision;
     try {
       const pref = await apiClient.getTheme();
-      if (pref && pref.theme) {
-        const applied = await applyDeskTheme(pref.theme, doc, null);
-        store.themeMode.set(applied);
+      if (pref?.theme && revision === themeRevision) {
+        const id = resolveDeskPalette(pref.palette) || resolveInitialTheme(doc, win, pref.theme);
+        if (!previewedTheme) {
+          applyDeskTheme(id, doc, null, win);
+          syncNativeTheme(id);
+        }
+        store.themeMode.set(id);
       }
     } catch {
       // Preserve SSR initial theme if preference read fails.
     }
+  }
+
+  async function hydrateWorkspace() {
+    if (!apiClient.hasSession()) return;
+    store.sessionReady.set(true);
+    await hydrateTheme();
     await Promise.all([
       refreshTree(".").catch(() => []),
       refreshWorkers().catch(() => []),
@@ -353,6 +474,7 @@ export function mountGroxyDeskWorkbench(rootEl, options = {}) {
     applyStudioLayout: async (payload) => {
       const res = await apiClient.studioLayoutApply(payload);
       if (res && res.command && res.command.type === "applyAiLayout") {
+        layoutRedo.length = 0;
         const cur = store.undoStack.peek() || [];
         store.undoStack.set([...cur, res.command]);
       }
@@ -365,7 +487,9 @@ export function mountGroxyDeskWorkbench(rootEl, options = {}) {
       const top = stack[stack.length - 1];
       store.undoStack.set(stack.slice(0, -1));
       if (top && Object.prototype.hasOwnProperty.call(top, "before")) {
-        store.synthesizedLayout.set(top.before || null);
+        const before = top.before || null;
+        layoutRedo.push({ command: top, before, after: store.synthesizedLayout.peek() });
+        store.synthesizedLayout.set(before);
       }
       return true;
     },
@@ -445,6 +569,12 @@ export function mountGroxyDeskWorkbench(rootEl, options = {}) {
       }
       return data.connection || null;
     },
+    connectDBConnection: async (payload) => {
+      const data = await apiClient.dbConnectionConnect(payload);
+      if (Array.isArray(data.connections)) store.dbConnections.set(data.connections);
+      await actions.loadDBTunnels().catch(() => []);
+      return data;
+    },
     deleteDBConnection: async (id) => {
       if (typeof apiClient.dbConnectionDelete !== "function" || !apiClient.hasSession()) return null;
       const data = await apiClient.dbConnectionDelete(id);
@@ -456,11 +586,12 @@ export function mountGroxyDeskWorkbench(rootEl, options = {}) {
       return data;
     },
     loadDBTunnels: async () => {
-      if (typeof apiClient.dbTunnels !== "function" || !apiClient.hasSession()) return [];
+      if (typeof apiClient.dbTunnels !== "function" || !apiClient.hasSession()) return;
+      const revision = ++tunnelListRevision;
       const data = await apiClient.dbTunnels();
-      const list = Array.isArray(data.tunnels) ? data.tunnels : [];
-      store.dbTunnels.set(list);
-      return list;
+      if (revision !== tunnelListRevision || !Array.isArray(data.tunnels)) return;
+      store.dbTunnels.set(data.tunnels);
+      return data.tunnels;
     },
     dbTunnelOpen: async (payload) => {
       const res = await apiClient.dbTunnelOpen(payload);
@@ -473,11 +604,18 @@ export function mountGroxyDeskWorkbench(rootEl, options = {}) {
       return res;
     },
     dbSchema: (target) => apiClient.dbSchema(target),
-    dbRows: (payload) => apiClient.dbRows(payload),
+    dbRows: (payload, signal) => apiClient.dbRows(payload, signal),
     dbQuery: (payload, signal) => apiClient.dbQuery(payload, signal),
     dbCompare: (payload) => apiClient.dbCompare(payload),
     dbExportPage: (payload) => apiClient.dbExportPage(payload),
     dbExportDiagram: (payload) => apiClient.dbExportDiagram(payload),
+    saveDesktopExport: (name, body) => apiClient.saveDesktopExport(name, body),
+    gallery: webview && apiClient.getTableUpload && {
+      ready: store.sessionReady.get,
+      getTableUpload: apiClient.getTableUpload,
+      setTableUpload: apiClient.setTableUpload,
+      loadUpload: apiClient.loadUpload,
+    },
     dbImportPlan: (payload) => apiClient.dbImportPlan(payload),
     dbImportApply: (payload) => apiClient.dbImportApply(payload),
     dbRestorePlan: (payload) => apiClient.dbRestorePlan(payload),
@@ -489,6 +627,12 @@ export function mountGroxyDeskWorkbench(rootEl, options = {}) {
     },
     dbMutateApply: async (payload) => {
       const res = await apiClient.dbMutateApply(payload);
+      await refreshSnapshots().catch(() => []);
+      return res;
+    },
+    dbMediaPlan: (payload) => apiClient.dbMediaPlan(payload),
+    dbMediaApply: async (payload) => {
+      const res = await apiClient.dbMediaApply(payload);
       await refreshSnapshots().catch(() => []);
       return res;
     },
@@ -536,11 +680,43 @@ export function mountGroxyDeskWorkbench(rootEl, options = {}) {
     },
   };
 
-  const toggleTheme = async () => {
-    const next = store.themeMode.peek() === "dark" ? "light" : "dark";
-    const applied = await applyDeskTheme(next, doc, apiClient);
-    store.themeMode.set(applied);
+  function syncNativeTheme(id) {
+    const tokens = DESK_THEMES[id].tokens;
+    const colors = { accent: tokens["--grex-accent"], background: tokens["--grex-bg"] };
+    sendNative("win_theme_accent", colors);
+    return colors;
+  }
+
+  const selectTheme = (id) => {
+    const revision = ++themeRevision;
+    previewedTheme = null;
+    applyDeskTheme(id, doc, null, win, true);
+    store.themeMode.set(id);
+    const colors = syncNativeTheme(id);
+    if (apiClient.hasSession() && typeof apiClient.setTheme === "function") {
+      themeSync = themeSync.then(() => {
+        if (revision === themeRevision) return apiClient.setTheme(normalizeThemeMode(id), webview ? { palette: id, ...colors } : undefined);
+      }).catch(() => {});
+    }
+    return themeSync;
   };
+
+  const toggleTheme = () => selectTheme(preferredDeskTheme(normalizeThemeMode(store.themeMode.peek()) === "dark" ? "light" : "dark", win));
+
+  function previewTheme(id) {
+    if (previewedTheme === id) return;
+    previewedTheme = id;
+    previewDeskTheme(id, doc);
+    syncNativeTheme(id);
+  }
+
+  function restoreCommittedTheme() {
+    if (!previewedTheme) return;
+    previewedTheme = null;
+    const id = store.themeMode.peek();
+    previewDeskTheme(id, doc);
+    syncNativeTheme(id);
+  }
 
   const focusSelector = (selector) => {
     if (doc && typeof doc.querySelector === "function") {
@@ -551,340 +727,731 @@ export function mountGroxyDeskWorkbench(rootEl, options = {}) {
     }
   };
 
-  const showCommandSearch = () => {
-    focusSelector("#desk-command-search");
+  const openDatabaseDrawer = () => {
+    setActiveStudio("database");
+    db.openConnections();
   };
 
-  const executeCommandSearch = () => {
-    const raw = String(store.commandSearch.peek() || "").trim();
-    const q = raw.toLowerCase();
-    if (!q) return;
-    if (q === "database" || q === "db" || q.startsWith("sql")) {
+  const openSettings = (category) => {
+    closeThemePicker();
+    aboutOpen.set(false);
+    if (category) settingsCategory.set(category);
+    store.settingsActive.set(true);
+    focusSelector(category ? "#desk-settings-categories [aria-current]" : "#desk-rail-settings-btn");
+  };
+
+  const returnToDatabase = (selector = "#desk-panel-database") => {
+    batch(() => {
       setActiveStudio("database");
-    } else if (q === "browser" || q === "radar") {
-      setActiveStudio("browser");
-    } else if (q === "code" || q === "grex" || q === "fleet") {
-      setActiveStudio("code");
-    } else if (q.endsWith(".grab") || q.endsWith(".html") || q.includes("/")) {
-      setActiveStudio("code");
-      openFile(raw).catch((e) => store.checkDiagnostics.set(e.message));
-    } else {
-      setActiveStudio("code");
-      store.groxyPrompt.set(raw);
-      focusSelector("#groxy-prompt-input textarea");
+      db.showView("data");
+    });
+    focusSelector(selector);
+  };
+  const closeSettings = () => returnToDatabase();
+  const toggleSettings = () => store.settingsActive.peek() ? closeSettings() : openSettings();
+
+  const searchSchema = () => {
+    setActiveStudio("database");
+    db.openTablePicker();
+  };
+  const sendNative = (type, fields) => {
+    if (nativeWindow.peek()) webview.postMessage(JSON.stringify({ type, ...fields }));
+  };
+  const syncFullscreen = () => {
+    const active = Boolean(doc.fullscreenElement);
+    if (active === Boolean(documentFullscreen.peek())) return;
+    documentFullscreen.set(active ? 1 : 0);
+    const screen = win?.screen;
+    settleFullscreen(active, screen ? screen.height - screen.availHeight - Math.max(0, (screen.availTop || 0) - (screen.top || 0)) : 0);
+  };
+  const canUseDocumentFullscreen = () => doc.fullscreenEnabled !== false &&
+    typeof doc.documentElement.requestFullscreen === "function";
+  const canToggleFullscreen = () => nativeWindow.get() || canUseDocumentFullscreen();
+  let fullscreenAnimation;
+  function settleFullscreen(entering, bottomInset = 0) {
+    closeThemePicker();
+    fullscreenAnimation?.cancel();
+    fullscreenAnimation = null;
+    if (win?.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) {
+      return;
     }
+    const inset = Number.isFinite(bottomInset) ? bottomInset / (rendered.element.currentCSSZoom || 1) : 0;
+    if (entering && inset <= 0) return;
+    fullscreenAnimation = rendered.element.animate?.(entering ? [
+      { clipPath: `inset(0 0 ${inset}px 0)` },
+      { clipPath: "inset(0)" },
+    ] : [
+      { transform: "scale(0.99)" },
+      { transform: "scale(1)" },
+    ], { duration: 220, easing: "cubic-bezier(.16, 1, .3, 1)" });
+  }
+
+  const exitFullscreen = async () => {
+    try {
+      if (doc.fullscreenElement) await doc.exitFullscreen();
+      else if (nativeWindow.peek()) sendNative("win_exit_fullscreen");
+    } catch {
+      // The document can leave fullscreen before the requested exit runs.
+    } finally {
+      syncFullscreen();
+    }
+  };
+  const toggleFullscreen = async () => {
+    try {
+      if (nativeWindow.peek()) sendNative("win_toggle_fullscreen");
+      else if (documentFullscreen.peek() === 2) await exitFullscreen();
+      else if (doc.fullscreenElement) documentFullscreen.set(2);
+      else if (canUseDocumentFullscreen()) await doc.documentElement.requestFullscreen();
+    } catch {
+      // The browser can deny a document fullscreen request.
+    } finally {
+      syncFullscreen();
+    }
+  };
+
+  const zoomItems = () => [...doc.querySelectorAll("#desk-zoom-preset-menu button")];
+  const closeZoomMenu = (restoreFocus = false) => {
+    zoomMenuOpen.set(false);
+    if (restoreFocus) focusSelector("#desk-zoom-reset-btn");
+  };
+  const openZoomMenu = (last = false) => {
+    zoomMenuOpen.set(true);
+    const items = zoomItems();
+    (last ? items.at(-1) : items[0])?.focus();
+  };
+  const zoomOption = (percent) => ({
+    tag: "button",
+    attrs: { type: "button", class: "desk-menu-command", role: "menuitemradio", tabindex: "-1",
+      "aria-checked": () => String(zoomPercent.get() === percent) },
+    children: [
+      { tag: "span", text: percent === 100 ? "100% (Actual size)" : `${percent}%` },
+      { tag: "span", attrs: { "aria-hidden": "true" }, text: () => zoomPercent.get() === percent ? "✓" : "" },
+    ],
+    on: { click: () => {
+      closeZoomMenu(true);
+      return setZoom(percent);
+    } },
+  });
+  const zoomMenu = {
+    tag: "section",
+    attrs: { id: "desk-zoom-preset-menu", class: "desk-menu-popup", role: "menu", "aria-labelledby": "desk-zoom-reset-btn",
+      hidden: () => !zoomMenuOpen.get() },
+    on: { keydown: (event) => {
+      const { key } = event;
+      if (key === "Tab") closeZoomMenu(true);
+      if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(key)) return;
+      event.preventDefault();
+      const items = zoomItems();
+      const index = items.indexOf(doc.activeElement);
+      if (key === "Home") items[0]?.focus();
+      else if (key === "End") items.at(-1)?.focus();
+      else items[(index + (key === "ArrowDown" ? 1 : -1) + items.length) % items.length]?.focus();
+    } },
+    children: ZOOM_PRESETS.map(zoomOption),
   };
 
   const windowButton = (id, command, label, restored = false) => ({
     type: "Button",
     id,
     className: "desk-window-button",
-    attrs: { id, title: label, "aria-label": label, "data-restored": restored },
+    attrs: { id, "data-tooltip": label, "aria-label": label, "data-restored": restored, hidden: () => !nativeWindow.get() },
     props: {
       type: "button",
-      onClick: () => {
-        if (nativeWindow.peek()) webview.postMessage(JSON.stringify({ type: command }));
-      },
+      onClick: () => command === "win_toggle_maximize" && nativeFullscreen.peek() ? exitFullscreen() : sendNative(command),
     },
   });
 
-  const RAIL_ICONS = {
-    code: [
-      {
-        tag: "polygon",
-        attrs: {
-          points: "12 2 21 7 21 17 12 22 3 17 3 7",
-          stroke: "currentColor",
-          "stroke-width": "1.8",
-          "stroke-linejoin": "round",
+  const railAction = (id, label, icon, click, attrs = {}) => ({
+    tag: "button",
+    attrs: { id, type: "button", class: "desk-rail-btn", "aria-label": label, "data-tooltip": label, ...attrs },
+    on: { click },
+    children: [icon],
+  });
+
+  function closeThemePicker(restoreFocus = false) {
+    if (!themePickerOpen.peek()) return;
+    themePickerOpen.set(false);
+    restoreCommittedTheme();
+    if (restoreFocus) doc.getElementById("desk-rail-theme-btn")?.focus({ preventScroll: true });
+  }
+
+  function toggleThemePicker() {
+    if (themePickerOpen.peek()) return closeThemePicker(true);
+    if (store.activeStudio.peek() !== "database" || store.settingsActive.peek()) setActiveStudio("database");
+    aboutOpen.set(false);
+    themePickerOpen.set(true);
+    doc.getElementById("desk-db-theme-picker")?.focus({ preventScroll: true });
+  }
+
+  const persistThemeFavorites = (next, patch) => {
+    store.favoriteThemes.set(next);
+    saveSetting(win, "favoriteThemes", next);
+    favoriteThemeSync = favoriteThemeSync.then(() => setDesktopPreference(patch)).catch(() => {});
+    return favoriteThemeSync;
+  };
+  const themeFavorite = (id, label, inMenu) => deskThemeFavorite(doc, label,
+    () => store.favoriteThemes.get().includes(id), () => {
+      const current = store.favoriteThemes.peek();
+      const favorite = !current.includes(id);
+      const next = favorite ? [...current, id] : current.filter((palette) => palette !== id);
+      return persistThemeFavorites(next, { theme_favorite: { palette: id, favorite } });
+    }, inMenu);
+  const favoriteChoices = () => QUICK_THEME_IDS.filter((id) => store.favoriteThemes.get().includes(id));
+  const quickThemeChoices = () => {
+    const active = store.themeMode.get();
+    return [active, ...favoriteChoices().filter((id) => id !== active)];
+  };
+  const themePicker = {
+    type: "Section",
+    attrs: { id: "desk-db-theme-picker", class: "desk-db-theme-picker", role: "group", tabindex: "-1",
+      "aria-label": "Quick Theme Picker", hidden: () => !themePickerOpen.get() },
+    on: { pointerleave: restoreCommittedTheme, mouseleave: restoreCommittedTheme },
+    children: [
+      ForEach({ items: quickThemeChoices, key: (id) => id, parent: { tag: "section", attrs: { class: "desk-db-theme-choices" } },
+        render: (entry) => {
+          const id = entry.peek();
+          const { label } = DESK_THEMES[id];
+          return {
+            tag: "button",
+            attrs: { type: "button", class: "desk-rail-theme-choice", "aria-label": label, "data-tooltip": label,
+              "aria-pressed": () => String(store.themeMode.get() === id) },
+            on: {
+              pointerenter: (event) => { if (event.pointerType !== "touch") previewTheme(id); },
+              mouseenter: () => previewTheme(id), focus: () => previewTheme(id),
+              click: () => { const saved = selectTheme(id); closeThemePicker(true); return saved; },
+            },
+            children: [deskThemeSwatch(doc, id, "24")],
+          };
         },
-      },
-      {
-        tag: "polyline",
-        attrs: {
-          points: "9 9 6 12 9 15",
-          stroke: "currentColor",
-          "stroke-width": "1.8",
-          "stroke-linecap": "round",
-          "stroke-linejoin": "round",
-        },
-      },
-      {
-        tag: "polyline",
-        attrs: {
-          points: "15 9 18 12 15 15",
-          stroke: "currentColor",
-          "stroke-width": "1.8",
-          "stroke-linecap": "round",
-          "stroke-linejoin": "round",
-        },
-      },
-    ],
-    browser: [
-      {
-        tag: "circle",
-        attrs: {
-          cx: "12",
-          cy: "12",
-          r: "9",
-          stroke: "currentColor",
-          "stroke-width": "1.8",
-        },
-      },
-      {
-        tag: "line",
-        attrs: {
-          x1: "3",
-          y1: "12",
-          x2: "21",
-          y2: "12",
-          stroke: "currentColor",
-          "stroke-width": "1.8",
-        },
-      },
-      {
-        tag: "line",
-        attrs: {
-          x1: "12",
-          y1: "3",
-          x2: "12",
-          y2: "21",
-          stroke: "currentColor",
-          "stroke-width": "1.8",
-        },
-      },
-    ],
-    grex: [
-      {
-        tag: "rect",
-        attrs: {
-          x: "3",
-          y: "3",
-          width: "8",
-          height: "8",
-          stroke: "currentColor",
-          "stroke-width": "1.8",
-        },
-      },
-      {
-        tag: "rect",
-        attrs: {
-          x: "13",
-          y: "3",
-          width: "8",
-          height: "8",
-          stroke: "currentColor",
-          "stroke-width": "1.8",
-        },
-      },
-      {
-        tag: "rect",
-        attrs: {
-          x: "3",
-          y: "13",
-          width: "18",
-          height: "8",
-          stroke: "currentColor",
-          "stroke-width": "1.8",
-        },
-      },
-    ],
-    fleet: [
-      {
-        tag: "rect",
-        attrs: {
-          x: "3",
-          y: "4",
-          width: "18",
-          height: "6",
-          stroke: "currentColor",
-          "stroke-width": "1.8",
-        },
-      },
-      {
-        tag: "rect",
-        attrs: {
-          x: "3",
-          y: "14",
-          width: "18",
-          height: "6",
-          stroke: "currentColor",
-          "stroke-width": "1.8",
-        },
-      },
-      {
-        tag: "circle",
-        attrs: { cx: "7", cy: "7", r: "1", fill: "currentColor" },
-      },
-      {
-        tag: "circle",
-        attrs: { cx: "7", cy: "17", r: "1", fill: "currentColor" },
-      },
+      }, { document: doc }),
+      { tag: "button", attrs: { type: "button", class: "grex-button desk-theme-empty", hidden: () => favoriteChoices().length > 0 },
+        text: "Choose favorite themes", on: { click: () => openSettings("Themes") } },
     ],
   };
 
-  const makeRailIcon = (iconKey) => {
-    if (iconKey === "database" || iconKey === "search" || iconKey === "settingsOutline") {
-      return deskIcon(doc, iconKey, "desk-rail-icon", "24");
-    }
-    return Icon(
-      {
-        className: "desk-rail-icon",
-        props: {
-          size: "18",
-          viewBox: "0 0 24 24",
-          paths: RAIL_ICONS[iconKey] || RAIL_ICONS.code,
-        },
-      },
-      { document: doc }
-    ).element;
-  };
-
-  const studioTab = (id, label, iconKey = id) => ({
-    tag: "button",
-    attrs: {
-      id: `desk-tab-${id}`,
-      type: "button",
-      role: "tab",
-      "aria-label": label,
-      "aria-controls": `desk-panel-${id}`,
-      "aria-selected": () => (store.activeStudio.get() === id ? "true" : "false"),
-      "aria-expanded": () => {
-        if (store.activeStudio.get() !== id) return "false";
-        if (id === "database") return store.dbSidebarCollapsed.get() ? "false" : "true";
-        if (id === "code") return store.codeSidebarCollapsed.get() ? "false" : "true";
-        return "true";
-      },
-      tabindex: () => (store.activeStudio.get() === id ? "0" : "-1"),
-      class: () =>
-        store.activeStudio.get() === id
-          ? "desk-rail-btn desk-tab desk-tab-active"
-          : "desk-rail-btn desk-tab",
-    },
-    on: {
-      click: () => {
-        if (store.activeStudio.peek() === id) {
-          if (id === "database") {
-            store.dbSidebarCollapsed.set(!store.dbSidebarCollapsed.peek());
-          } else if (id === "code") {
-            store.codeSidebarCollapsed.set(!store.codeSidebarCollapsed.peek());
-          }
-          return;
-        }
-        setActiveStudio(id);
-      },
-    },
-    children: [
-      makeRailIcon(iconKey),
-      { tag: "span", attrs: { class: "desk-rail-label" }, text: label },
-    ],
-  });
-
-  const auxiliaryRailTab = (id, label, iconKey, onClick) => ({
-    tag: "button",
-    attrs: {
-      id,
-      type: "button",
-      role: "tab",
-      "aria-label": label,
-      "aria-controls": "desk-panel-code",
-      "aria-selected": "false",
-      tabindex: "-1",
-      class: "desk-rail-btn desk-tab",
-    },
-    on: { click: onClick },
-    children: [
-      makeRailIcon(iconKey),
-      { tag: "span", attrs: { class: "desk-rail-label" }, text: label },
-    ],
-  });
-
-  const railQuickAction = (id, label, iconKey, onClick, extraClass = "") => ({
-    tag: "button",
-    attrs: {
-      id,
-      type: "button",
-      "aria-label": label,
-      class: extraClass ? `desk-rail-btn ${extraClass}` : "desk-rail-btn",
-    },
-    on: { click: onClick },
-    children: [
-      makeRailIcon(iconKey),
-      { tag: "span", attrs: { class: "desk-rail-label" }, text: label },
-    ],
-  });
-
-  const menuBarItem = (label, accessKey, onClick) => ({
-    tag: "button",
-    text: label,
-    attrs: {
-      type: "button",
-      role: "menuitem",
-      accesskey: accessKey,
-      class: "desk-menuitem",
-    },
-    on: { click: onClick },
-  });
-
-  const studioHeading = (title) => ({
+  const studioHeading = (title, id) => ({
     type: "Heading",
+    attrs: { id },
     className: "desk-tabpanel-heading",
     props: { level: 2, text: title },
   });
 
-  const databasePanelHeader = {
-    type: "Section",
-    tag: "header",
-    className: "desk-db-panel-header",
-    children: [
-      studioHeading("Database Studio"),
-      {
-        type: "Stack",
-        tag: "section",
-        className: "desk-statusbar-group",
-        children: [
-          {
-            type: "Button",
-            id: "desk-status-db",
-            attrs: { id: "desk-status-db" },
-            className: "desk-status-item desk-status-pill",
-            props: {
-              type: "button",
-              label: "Database Connection Status",
-              text: () => {
-                const tunnels = store.dbTunnels.get();
-                if (tunnels.length > 0) {
-                  const t = tunnels[0];
-                  return `● Connected: ${t.engine} (${t.local_bind_addr})`;
-                }
-                return "● Connected: SQLite (data/app.db)";
-              },
-              onClick: () => setActiveStudio("database"),
-            },
-          },
-        ],
-      },
-    ],
-  };
-
+  const studioIsVisible = (id) => store.activeStudio.get() === id && !store.settingsActive.get();
   const studioTabpanel = (id, title, children) => ({
     type: "Section",
     tag: "section",
     id: `desk-panel-${id}`,
     attrs: {
       id: `desk-panel-${id}`,
-      role: "tabpanel",
-      "aria-labelledby": `desk-tab-${id}`,
+      role: "region",
+      ...(id === "database" ? { "aria-label": title } : { "aria-labelledby": `desk-heading-${id}` }),
       tabindex: "0",
-      hidden: () => store.activeStudio.get() !== id,
-      "aria-hidden": () => (store.activeStudio.get() !== id ? "true" : "false"),
+      hidden: () => !studioIsVisible(id),
+      "aria-hidden": () => studioIsVisible(id) ? "false" : "true",
     },
     className: "desk-tabpanel",
     children: [
-      id === "database" ? databasePanelHeader : studioHeading(title),
+      id === "database"
+        ? { type: "Heading", className: "desk-sr-only", props: { level: 2, text: title } }
+        : studioHeading(title, `desk-heading-${id}`),
       ...children,
     ],
   });
+
+  const database = createDBStudioPanelNode(store, actions, doc, win, {
+    detached,
+    themePicker: detached ? null : themePicker,
+    themePickerOpen: themePickerOpen.get,
+    canUndock: nativeWindow.get,
+    openGoogleExport: webview ? (url) => webview.postMessage(JSON.stringify({ type: "open_google_export", url })) : null,
+    browseSSHKey: webview && apiClient.browseSSHKey ? apiClient.browseSSHKey : null,
+    undock: (spreadsheet) => webview.postMessage(JSON.stringify({ type: "win_undock_table", spreadsheet })),
+    openGroxySetup: () => {
+      store.dbDrawerOpen.set(false);
+      store.groxyPrompt.set("Help me set up a read-only database connection in DataGrab. Explain which General and pinned SSH Tunnel settings I need, without asking for passwords or private keys.");
+      setActiveStudio("code");
+      focusSelector("#groxy-prompt-input textarea");
+    },
+  });
+  const db = database.commands;
+  if (detached) {
+    store.activeStudio.set("database");
+    const heading = signal("Spreadsheet");
+    const message = signal("Loading spreadsheet…");
+    const pane = renderNode({
+      type: "Section", tag: "main",
+      attrs: { class: "desk-root desk-detached-spreadsheet", "aria-labelledby": "desk-detached-title" },
+      children: [{
+        tag: "header", attrs: { class: "desk-detached-header" },
+        children: [
+          { tag: "h1", attrs: { id: "desk-detached-title" }, text: heading.get },
+          { tag: "button", attrs: { id: "db-redock-table-btn", type: "button", class: "grex-button",
+            disabled: () => !store.sessionReady.get() },
+            text: "Re-dock",
+            on: { click: () => webview.postMessage(JSON.stringify({ type: "win_redock_table" })) } },
+        ],
+      }, { tag: "p", attrs: { role: "status", class: "desk-detached-status", hidden: () => !message.get() },
+        text: message.get }, database.node],
+    }, { document: doc });
+    rootEl.replaceChildren(pane.element);
+    applyDeskTheme(store.themeMode.peek(), doc, null, win);
+    let ready = false;
+    const onSession = async (event) => {
+      const msg = parseNativeMessage(event);
+      if (msg?.type === "groxy-google-export-error") {
+        message.set(msg.message);
+        return;
+      }
+      if (ready || msg?.type !== "groxy-desk-session" || !msg.spreadsheet) return;
+      ready = true;
+      apiClient.setSession({ baseUrl: msg.url, bearerToken: msg.bearer_token, csrfToken: msg.csrf_token });
+      store.sessionReady.set(apiClient.hasSession());
+      if (store.sessionReady.peek()) void hydrateTheme();
+      heading.set(msg.spreadsheet.table);
+      try {
+        await db.openSpreadsheet(msg.spreadsheet);
+        message.set("");
+      } catch (error) {
+        message.set(error.message);
+      }
+    };
+    if (typeof webview?.postMessage === "function") {
+      webview.addEventListener("message", onSession);
+      webview.postMessage(JSON.stringify({ type: "groxy-desk-ready" }));
+    } else {
+      message.set("Open this spreadsheet from the DataGrab desktop app.");
+    }
+    return {
+      store, apiClient, element: pane.element,
+      dispose() {
+        webview?.removeEventListener("message", onSession);
+        pane.dispose();
+      },
+    };
+  }
+  const inDatabase = (run) => () => {
+    setActiveStudio("database");
+    return run();
+  };
+  const toggleColumns = (animate = false) => {
+    setActiveStudio("database");
+    db.showView("data");
+    return db.toggleColumns(animate);
+  };
+  const settingsGear = deskIcon(doc, "settings", "desk-rail-icon desk-rail-icon-settings", "34");
+  const openDBView = (view, selector) => inDatabase(() => {
+    db.showView(view);
+    if (selector) focusSelector(selector);
+  });
+  const dialogOpen = signal(false);
+  const aboutOpen = signal(false);
+  const dialogPage = signal("");
+  const dialogTitle = signal("");
+  const dialogText = signal("");
+  const dialogBusy = signal(false);
+  const commandFilter = signal("");
+  const openAbout = () => {
+    aboutOpen.set(true);
+    menus.selectAction("About");
+    focusSelector("#desk-about-close-btn");
+  };
+  const closeAbout = () => {
+    aboutOpen.set(false);
+    returnToDatabase();
+  };
+  const showDialog = (page, title, message = "") => {
+    batch(() => {
+      dialogPage.set(page);
+      dialogTitle.set(title);
+      dialogText.set(message);
+      dialogOpen.set(true);
+    });
+  };
+  const helpDocument = (title, command) => () => {
+    showDialog("text", title, "Loadingâ€¦");
+    sendNative(command);
+  };
+  const exportConnections = () => {
+    const json = JSON.stringify(db.connectionProfiles(), null, 2);
+    const url = win.URL.createObjectURL(new win.Blob([json], { type: "application/json" }));
+    const link = doc.createElement("a");
+    link.setAttribute("href", url);
+    link.setAttribute("download", "datagrab-connections.json");
+    link.click();
+    win.setTimeout(() => win.URL.revokeObjectURL(url), 1000);
+  };
+  const importConnections = async () => {
+    const file = doc.querySelector("#desk-import-connections-file")?.files?.[0];
+    if (!file || file.size > 1024 * 1024) {
+      dialogText.set("Choose a DataGrab connection JSON file of up to 1 MB.");
+      return;
+    }
+    dialogBusy.set(true);
+    try {
+      const profiles = JSON.parse(await file.text());
+      if (!Array.isArray(profiles) || profiles.length > 200) throw new Error("Choose a DataGrab export of up to 200 profiles.");
+      const count = await db.importProfiles(profiles);
+      dialogText.set(`Imported ${count} connection profiles. Add any required credentials in Manage Connections.`);
+    } catch (error) {
+      dialogText.set(error instanceof SyntaxError ? "The selected file is not valid JSON." : error.message);
+    } finally {
+      dialogBusy.set(false);
+    }
+  };
+  const resetLayout = () => {
+    resetDeskSettings(win);
+    resetDeskTheme(win);
+    selectTheme(DEFAULT_DESK_THEME);
+    persistThemeFavorites([], { reset_theme_favorites: true });
+    batch(() => {
+      settingsCategory.set(STARTUP_CATEGORY);
+      store.startupWorkspace.set(DEFAULT_STARTUP_WORKSPACE);
+      store.specificStartupWorkspace.set(DEFAULT_STARTUP_WORKSPACE);
+      store.startupTable.set(null);
+      store.dbColumnsByDefault.set(true);
+      store.dbSQLWrap.set(true);
+      store.codeSidebarCollapsed.set(false);
+      store.workbenchMode.set("split");
+      store.previewViewport.set("base");
+      dialogOpen.set(false);
+    });
+    db.resetColumns();
+    changeZoomPolicy("remember", ZOOM_DEFAULT).catch(() => {});
+    setZoom(ZOOM_DEFAULT);
+    persistStartup({ workspace: DEFAULT_STARTUP_WORKSPACE, specific: DEFAULT_STARTUP_WORKSPACE, table: null });
+  };
+  const textControl = (target) => target?.matches?.("textarea, input:is([type=text], [type=search], [type=url], [type=password], :not([type])), [contenteditable=true]");
+  const edit = (command) => async (target) => {
+    if (textControl(target) || command === "copy" && String(win?.getSelection?.() || "")) {
+      if (textControl(target)) target.focus();
+      if (command === "paste") {
+        try {
+          const value = await win.navigator.clipboard.readText();
+          if (doc.activeElement === target) doc.execCommand("insertText", false, value);
+        } catch {
+          showDialog("text", "Paste", "Use Ctrl+V to paste from the system clipboard.");
+        }
+      } else {
+        doc.execCommand?.(command);
+      }
+      return;
+    }
+    const activeDatabase = studioIsVisible("database");
+    if (command === "undo") {
+      if (activeDatabase && db.canRevert()) db.revert();
+      else actions.undoStudioLayout();
+    } else if (command === "redo") {
+      if (activeDatabase && db.redo()) return;
+      const latest = layoutRedo.at(-1);
+      if (latest && latest.before === store.synthesizedLayout.peek()) {
+        layoutRedo.pop();
+        store.undoStack.set([...store.undoStack.peek(), latest.command]);
+        store.synthesizedLayout.set(latest.after);
+      }
+    } else if (activeDatabase && await db.editGrid(command)) {
+      return;
+    } else if (command === "selectAll") {
+      doc.execCommand?.("selectAll");
+    }
+  };
+  const command = (label, run, shortcut, id, disabled) => ({ label, run, shortcut, id, disabled });
+  const aboutCommand = {
+    ...command("About DataGrab", openAbout),
+    attrs: { "aria-haspopup": "dialog", "aria-controls": "desk-about-dialog" },
+  };
+  const closeTab = command("Close Tab", () => store.settingsActive.peek() ? closeSettings() : db.closeTab(),
+    "Ctrl+W", "desk-menu-close-tab", () => !store.settingsActive.get() && !(studioIsVisible("database") && db.hasActiveTab()));
+  const closeAll = command("Close All Tabs", () => {
+    if (store.settingsActive.peek()) closeSettings();
+    db.closeAllTabs();
+  }, null, "desk-menu-close-all", () => !store.settingsActive.get() && !db.hasTabs());
+  const keyEdit = {
+    undo: command("Undo / Revert Edits", edit("undo"), "Ctrl+Z"),
+    redo: command("Redo", edit("redo")),
+    cut: command("Cut", edit("cut"), "Ctrl+X"),
+    copy: command("Copy Cell / Selection", edit("copy"), "Ctrl+C"),
+    paste: command("Paste", edit("paste"), "Ctrl+V"),
+    selectAll: command("Select All", edit("selectAll"), "Ctrl+A"),
+  };
+  const nativeCommand = (label, type, shortcut) => command(label, () => sendNative(type), shortcut, undefined, () => !nativeWindow.get());
+  const openDiagram = inDatabase(() => {
+    db.showView("er");
+    focusSelector("#db-subtab-er");
+    return db.ensureSchema();
+  });
+  function openWorkspace(workspace, persist = true) {
+    const selector = WORKSPACE_TARGETS[workspace];
+    setActiveStudio(selector ? "code" : workspace, persist, workspace);
+    if (workspace === "grex") store.workbenchMode.set("split");
+    const section = selector && doc.querySelector(selector);
+    if (section) {
+      const accordion = section.closest?.("details");
+      if (accordion) accordion.open = true;
+      section.setAttribute("tabindex", "-1");
+      section.focus();
+    }
+  }
+  const installOnboarding = webview && hostDesktop.install_onboarding === true;
+  let installWalkthroughActive = false;
+  let startupReady = false;
+  const onboarding = createOnboardingTour(doc, win, () => {
+    const previousStudio = store.activeStudio.peek();
+    const settingsWereOpen = store.settingsActive.peek();
+    setActiveStudio("database", false);
+    const restoreGrid = db.revealGridForTour();
+    return () => {
+      restoreGrid();
+      if (store.activeStudio.peek() !== "database" || store.settingsActive.peek()) return;
+      batch(() => {
+        setActiveStudio(previousStudio, false);
+        store.settingsActive.set(settingsWereOpen);
+      });
+    };
+  }, () => {
+    if (!installWalkthroughActive) return;
+    installWalkthroughActive = false;
+    apiClient.updateInstallOnboarding(true).catch(() => {});
+  });
+  let onboardingSeen = hostDesktop.onboarding_seen === true || readLocal(onboardingSeenKey) === "true";
+  let onboardingClaim;
+  let onboardingDisposed = false;
+
+  function rememberOnboarding() {
+    onboardingSeen = true;
+    saveLocal(onboardingSeenKey, true);
+  }
+
+  function syncOnboarding() {
+    if (onboardingClaim || !apiClient.hasSession() || onboardingDisposed) return;
+    if (installOnboarding) {
+      if (!startupReady) return;
+      onboardingClaim = apiClient.updateInstallOnboarding(false).then(({ claimed }) => {
+        if (!claimed || onboardingDisposed) return;
+        installWalkthroughActive = true;
+        onboarding.start();
+      }).catch(() => { onboardingClaim = null; });
+      return;
+    }
+    if (hostDesktop.onboarding_seen === true || !apiClient.setDesktopPreferences) return;
+    onboardingClaim = apiClient.setDesktopPreferences({ onboarding_seen: true }).then((saved) => {
+      const shouldStart = saved.onboarding_claimed === true && !onboardingSeen && !onboardingDisposed;
+      rememberOnboarding();
+      if (shouldStart) onboarding.start();
+    }).catch(() => { onboardingClaim = null; });
+  }
+
+  function replayOnboarding() {
+    if (!installOnboarding) {
+      rememberOnboarding();
+      if (webview) syncOnboarding();
+    }
+    onboarding.start();
+  }
+
+  const menuGroups = {
+    File: [
+      nativeCommand("New Window", "win_new_window", "Ctrl+Shift+N"),
+      { ...command("New Connection...", inDatabase(() => db.openConnection("new")), null, "db-new-conn-btn"),
+        attrs: { "aria-haspopup": "dialog", "aria-controls": "desk-db-conn-drawer" } },
+      command("SQLite Database...", inDatabase(() => db.openConnection("sqlite"))),
+      command("New Query", inDatabase(db.newQuery), "Ctrl+T"),
+      command("New ER Diagram", openDiagram),
+      command("Save Changes", inDatabase(db.saveChanges), "Ctrl+S", undefined, () => !db.canSave()),
+      command("Export Data...", inDatabase(db.openAdvancedExport), "Ctrl+E"),
+      closeTab, closeAll, nativeCommand("Exit", "win_close"),
+    ],
+    Edit: [
+      ...Object.values(keyEdit),
+    ],
+    View: [
+      command("Reload", () => win.location.reload(), "Ctrl+R"),
+      nativeCommand("Toggle Dev Tools", "win_dev_tools", "F12"),
+      command("Toggle Full Screen", toggleFullscreen, "F11", undefined, () => !canToggleFullscreen()),
+      nativeCommand("Minimize", "win_minimize"),
+      command("Toggle Left Sidebar", () => {
+        const studio = store.activeStudio.peek();
+        if (studio === "browser" || studio === "database") return;
+        setActiveStudio(studio);
+        store.codeSidebarCollapsed.set(!store.codeSidebarCollapsed.peek());
+      }, "Ctrl+B", undefined, () => ["browser", "database"].includes(store.activeStudio.get())),
+      command("Toggle Columns Pane", () => {
+        const open = toggleColumns();
+        focusSelector(open ? '#desk-db-columns-pane input[type="checkbox"]' : "#db-toggle-structure-btn");
+      }, null, undefined, () => !db.hasTable()),
+      command("Change Theme...", () => menus.show("Theme")),
+      { ...closeTab, id: "desk-view-close-tab" }, { ...closeAll, id: "desk-view-close-all" },
+      command("Close Tabs With Current DB", inDatabase(db.closeAllTabs), null, undefined, () => !db.connected() || !db.hasTabs()),
+      // All open database tabs belong to the one active connection.
+      command("Close Tabs But Current DB", undefined, null, undefined, () => true),
+      command("Zoom In", () => stepZoom(1), "Ctrl+="),
+      command("Zoom Out", () => stepZoom(-1), "Ctrl+-"),
+      command("Reset Zoom", () => setZoom(ZOOM_DEFAULT), "Ctrl+0"),
+    ],
+    Database: [
+      command("Manage Connections...", () => store.dbDrawerOpen.peek() ? store.dbDrawerOpen.set(false) : openDatabaseDrawer()),
+      command("Refresh / Inspect Schema", inDatabase(db.inspectSchema)),
+      command("Refresh Table Rows", inDatabase(db.refreshRows), null, undefined, () => !db.canRefreshRows()),
+      command("Data Grid View", inDatabase(() => {
+        db.showView("data");
+        focusSelector(db.hasTable() ? "#db-toggle-structure-btn" : "#db-add-table-tab-btn");
+      })),
+      command("Table Structure View", openDBView("structure", "#db-toggle-structure-btn"), null, undefined, () => !db.hasTable()),
+      command("SQL Generator View", openDBView("sql", "#db-ro-sql textarea")),
+      command("ER Diagram View", openDiagram),
+      command("Snapshot & Rollback Guard", inDatabase(db.openSnapshotGuard)),
+      command("Disconnect", inDatabase(db.disconnect), null, undefined, () => !db.connected()),
+    ],
+    Browser: [
+      command("Browser & Bestseller Radar", () => openWorkspace("browser"), null, "desk-tab-browser"),
+      command("Origin Allowlist Policy", () => showDialog("text", "Origin Allowlist Policy",
+        "The research browser accepts configured HTTPS origins only. Navigation and requests stay on the active origin. Configure GREX_DESK_BROWSER_ORIGINS or GREX_DESK_CMS_ORIGIN before launching DataGrab.")),
+      command("Inspect Active URL", helpDocument("Inspect Active URL", "groxy-browser-inspect"),
+        null, undefined, () => !store.browserStatus.get().origin),
+    ],
+    Tools: [
+      command("Database Search", searchSchema, "Ctrl+P", "desk-action-search"),
+      command("Command Palette", () => {
+        commandFilter.set("");
+        showDialog("palette", "Command Palette");
+      }, "F1", "desk-command-search"),
+      command("SQL Generator", openDBView("sql", "#db-ro-sql textarea")),
+      command("Import Data...", openDBView("export", "#db-import-path input")),
+      command("Code Studio", () => openWorkspace("code"), null, "desk-tab-code"),
+      command("Grex Visual Builder", () => openWorkspace("grex"), null, "desk-tab-grex"),
+      command("Server & Fleet", () => openWorkspace("fleet"), null, "desk-tab-fleet"),
+      command("Export Connections", exportConnections, null, undefined, () => !db.connectionProfiles().length || !win?.URL?.createObjectURL),
+      command("Import Connections", () => showDialog("import", "Import Connections",
+        "Choose a DataGrab connection export. Imported profiles are added as new connections."), null, undefined, () => !store.sessionReady.get()),
+      command("Reset Layout & Settings", () => showDialog("reset", "Reset Layout & Settings",
+        "Restore the default theme, startup workspace, pane visibility, SQL wrapping and zoom?")),
+    ],
+    Help: [
+      command("Guided Walkthrough", replayOnboarding, null, "desk-help-walkthrough"),
+      command("Documentation", helpDocument("Documentation", "groxy-help-documentation"), null, undefined, () => !nativeWindow.get()),
+      command("Keyboard Shortcuts", () => openSettings("Keyboard Shortcuts"), null, "desk-action-shortcuts"),
+      command("Changelog / Release Notes", helpDocument("Changelog / Release Notes", "groxy-help-changelog"),
+        null, undefined, () => !nativeWindow.get()),
+      aboutCommand,
+    ],
+  };
+  const commands = [...new Map(Object.values(menuGroups).flat().map((entry) => [entry.label, entry])).values()];
+  const shortcuts = new Map(commands.filter((entry) => entry.shortcut).map((entry) => [entry.shortcut.toLowerCase(), entry]));
+  const { File, Edit, View, Browser, Tools, Help } = menuGroups;
+  const menus = createDeskMenus(doc, win, {
+    File, Edit, View, Browser, Tools,
+    Theme: {
+      closeOnLeave: true,
+      onClose: restoreCommittedTheme,
+      commands: Object.entries(DESK_THEMES).map(([id, { label }]) => ({
+        label,
+        icon: deskThemeSwatch(doc, id),
+        favorite: themeFavorite(id, label, true),
+        run: () => selectTheme(id),
+        checked: () => store.themeMode.get() === id,
+        preview: () => previewTheme(id),
+      })),
+    },
+    About: {
+      attrs: aboutCommand.attrs,
+      pressed: () => aboutOpen.get(),
+      run: () => aboutOpen.peek() ? closeAbout() : openAbout(),
+    },
+    Help,
+  });
+  const menuDialog = Modal({
+    id: "desk-menu-dialog",
+    className: "desk-menu-dialog",
+    attrs: { "aria-labelledby": "desk-menu-dialog-title" },
+    props: { open: dialogOpen },
+    children: [
+      { tag: "h2", attrs: { id: "desk-menu-dialog-title" }, text: dialogTitle },
+      { tag: "p", attrs: { class: "desk-menu-dialog-text", hidden: () => !dialogText.get(), "aria-live": "polite" }, text: dialogText },
+      { type: "Section", attrs: { hidden: () => dialogPage.get() !== "palette" }, children: [
+        { tag: "input", attrs: { type: "search", "aria-label": "Filter commands", value: commandFilter },
+          on: { input: ({ target }) => commandFilter.set(target.value) } },
+        ForEach({
+          items: () => commands.filter((entry) => entry.label !== "Command Palette" &&
+            entry.label.toLowerCase().includes(commandFilter.get().trim().toLowerCase())),
+          key: (entry) => entry.label,
+          parent: { tag: "section", attrs: { class: "desk-command-results", "aria-label": "Matching commands" } },
+          render: (entry) => ({
+            type: "Button", props: { text: entry.peek().label, disabled: entry.peek().disabled,
+              onClick: () => {
+                dialogOpen.set(false);
+                return menus.invoke(entry.peek());
+              } },
+          }),
+        }, { document: doc }),
+      ] },
+      { type: "Section", attrs: { hidden: () => dialogPage.get() !== "import" }, children: [
+        { tag: "input", attrs: { id: "desk-import-connections-file", type: "file", accept: ".json,application/json",
+          "aria-label": "DataGrab connection JSON file", disabled: dialogBusy } },
+        { type: "Button", props: { text: "Import Profiles", onClick: importConnections, disabled: dialogBusy } },
+      ] },
+      { type: "Button", attrs: { hidden: () => dialogPage.get() !== "reset" }, className: "desk-btn-primary",
+        props: { text: "Reset Settings", onClick: resetLayout } },
+      { type: "Button", props: { text: "Close", onClick: () => dialogOpen.set(false) } },
+    ],
+  }, { document: doc });
+
+  const aboutDetails = [
+    ["Version", version],
+    ["Build date", DESK_BUILD_DATE],
+    ["License", "Plotific Press / GRAB Ecosystem"],
+    ["Engine", "Go + Native Win32 WebView2 + Pure Grex JS v1.0.0"],
+    ["Database Engines", "PostgreSQL 18, MariaDB 11.8, MySQL 8, SQLite"],
+    ["Lead Software Engineer", "Allen Miles"],
+  ];
+  const aboutCredits = [
+    ["Architecture", "DataGrab and the GRAB Ecosystem"],
+    ["Software engineering", "Go, Native Win32 and WebView2"],
+    ["Database driver integration", "PostgreSQL, MariaDB, MySQL and SQLite"],
+    ["Exact numeric values", "ADR-025c"],
+    ["Database write approvals and snapshots", "GROXY-SAFE-001"],
+    ["UI and UX design", "DataGrab Workbench"],
+    ["Front-end runtime", "Pure Grex JS v1.0.0"],
+  ];
+  const creditsPaused = signal(false);
+  const creditsAction = () => creditsPaused.get() ? "Resume credits" : "Pause credits";
+  const creditsIcon = deskIcon(doc, "creditsPlayback");
+  // Keep the title bar interactive while the dialog is open so About can toggle off.
+  const aboutDialog = {
+    tag: "dialog",
+    attrs: { id: "desk-about-dialog", open: aboutOpen, "aria-labelledby": "desk-about-dialog-title" },
+    children: [
+      { tag: "header", attrs: { class: "desk-about-header" }, children: [
+        { tag: "h2", attrs: { id: "desk-about-dialog-title", class: "grex-heading" }, text: "About DataGrab" },
+      ] },
+      { tag: "section", attrs: { class: "desk-about-body" }, children: [
+        { tag: "section", attrs: { class: "desk-about-layout" }, children: [
+          datagrabBadge(doc, "desk-about-emblem", 116),
+          { tag: "ul", attrs: { class: "desk-about-details", role: "list" },
+            children: aboutDetails.map(([label, value]) => ({ tag: "li",
+              children: [{ tag: "strong", text: `${label}:` }, { tag: "span", text: value }],
+            })) },
+        ] },
+        { tag: "section", attrs: { class: "desk-about-credits", "aria-label": "Software development credits",
+          "data-paused": () => String(creditsPaused.get()) }, children: [
+          { tag: "section", attrs: { class: "desk-about-credits-viewport" }, children: [
+            { tag: "section", attrs: { class: "desk-about-credits-roll" }, children: [false, true].map((duplicate) => ({
+              tag: "ul", attrs: { role: "list", "aria-hidden": duplicate ? "true" : null },
+              children: aboutCredits.map(([label, value]) => ({ tag: "li",
+                children: [{ tag: "strong", text: label }, { tag: "span", text: value }],
+              })),
+            })) },
+          ] },
+        ] },
+      ] },
+      { tag: "footer", attrs: { class: "desk-about-footer" }, children: [
+        { tag: "button", attrs: { id: "desk-about-close-btn", type: "button", class: "grex-button desk-btn-primary" },
+          text: "Close", on: { click: closeAbout } },
+        { tag: "button", attrs: { id: "desk-about-motion-btn", type: "button", class: "grex-button desk-about-motion",
+          "aria-label": creditsAction, "data-tooltip": creditsAction, "data-paused": () => String(creditsPaused.get()) },
+          children: [creditsIcon],
+          on: { click: () => creditsPaused.set(!creditsPaused.peek()) } },
+      ] },
+    ],
+  };
 
   const snapshotsCard = {
     type: "Card",
@@ -968,7 +1535,9 @@ export function mountGroxyDeskWorkbench(rootEl, options = {}) {
     type: "Section",
     tag: "section",
     className: "desk-root",
-    props: { label: "Groxy Desk Workbench" },
+    attrs: { "data-fullscreen": () => fullscreenMode() ? "true" : null,
+      "data-fullscreen-mode": () => String(fullscreenMode()) },
+    props: { label: "DataGrab Workbench" },
     children: [
       {
         type: "Section",
@@ -976,6 +1545,7 @@ export function mountGroxyDeskWorkbench(rootEl, options = {}) {
         id: "desk-header",
         attrs: { id: "desk-header", role: "banner" },
         className: "desk-header desk-ide-header",
+        on: menus.headerEvents,
         children: [
           {
             type: "Stack",
@@ -989,91 +1559,23 @@ export function mountGroxyDeskWorkbench(rootEl, options = {}) {
                 children: [
                   {
                     type: "Heading",
-                    props: { level: 1, text: "Groxy Desk" },
-                  },
-                  {
-                    type: "Text",
-                    tag: "span",
-                    className: "desk-version-tag",
-                    props: { text: "v1.5.0" },
+                    props: { level: 1, text: "DataGrab" },
                   },
                 ],
               },
-              deskIcon(doc, "brand", "desk-brand-mark", "18"),
-              {
-                type: "Stack",
-                tag: "nav",
-                className: "desk-menubar",
-                attrs: {
-                  role: "menubar",
-                  "aria-label": "Application Menu",
-                },
-                children: [
-                  menuBarItem("File", "f", () => {
-                    setActiveStudio("code");
-                    refreshTree(".").catch(() => []);
-                  }),
-                  menuBarItem("Edit", "e", () => {
-                    actions.undoStudioLayout();
-                  }),
-                  menuBarItem("View", "v", () => {
-                    const cur = store.activeStudio.peek();
-                    const nextIdx = (STUDIO_MODES.indexOf(cur) + 1) % STUDIO_MODES.length;
-                    setActiveStudio(STUDIO_MODES[nextIdx]);
-                  }),
-                  menuBarItem("Database", "d", () => setActiveStudio("database")),
-                  menuBarItem("Browser", "b", () => setActiveStudio("browser")),
-                  menuBarItem("Tools", "t", () => {
-                    setActiveStudio("code");
-                    focusSelector("#desk-grisp-supervisor");
-                  }),
-                  menuBarItem("Help", "h", () => {
-                    store.checkDiagnostics.set(
-                      "Shortcuts: Ctrl+K Command Search | Ctrl+Z Undo Layout | Arrow keys in Activity Rail"
-                    );
-                    showCommandSearch();
-                  }),
-                ],
-              },
+              datagrabBadge(doc, "desk-about-emblem-header", 43, 30),
+              { tag: "span", attrs: { class: "desk-version-badge" }, text: `v${version}` },
+              menus.menubar,
             ],
           },
+          ...menus.popups,
+          { tag: "span", attrs: { class: "desk-title-drag", "aria-hidden": "true" } },
           {
-            type: "Stack",
             tag: "section",
-            className: "desk-header-center desk-search-control",
+            attrs: { hidden: true, "aria-hidden": "true" },
             children: [
-              deskIcon(doc, "search", "desk-search-icon"),
-              {
-                type: "Input",
-                id: "desk-command-search-field",
-                className: "desk-command-search",
-                on: {
-                  keydown: (ev) => {
-                    if (ev?.key === "Escape") {
-                      focusSelector("#desk-action-shortcuts");
-                    } else if (ev?.key === "Enter") {
-                      if (typeof ev.preventDefault === "function") ev.preventDefault();
-                      executeCommandSearch();
-                    }
-                  },
-                },
-                props: {
-                  inputId: "desk-command-search",
-                  name: "desk-command-search",
-                  label: "Command Search (Ctrl+K)",
-                  type: "search",
-                  placeholder: "Command Search",
-                  value: store.commandSearch,
-                  bare: true,
-                },
-              },
-              {
-                type: "Text",
-                tag: "span",
-                className: "desk-search-shortcut",
-                attrs: { "aria-hidden": "true" },
-                props: { text: "Ctrl+K" },
-              },
+              { tag: "button", attrs: { id: "desk-theme-toggle", type: "button", "aria-label": "Toggle light or dark theme" },
+                on: { click: toggleTheme } },
             ],
           },
           {
@@ -1114,25 +1616,47 @@ export function mountGroxyDeskWorkbench(rootEl, options = {}) {
                 ],
               },
               {
-                type: "Button",
-                id: "desk-theme-toggle",
-                className: "desk-window-button",
-                attrs: {
-                  id: "desk-theme-toggle",
-                  "aria-label": () => store.themeMode.get() === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode",
-                  title: "Toggle Light or Dark Theme",
-                },
-                props: {
-                  type: "button",
-                  onClick: () => toggleTheme(),
-                },
-              },
-              {
                 type: "Stack",
                 tag: "section",
-                attrs: { role: "group", "aria-label": "Window controls", hidden: () => !nativeWindow.get() },
+                attrs: { role: "group", "aria-label": "Window controls" },
                 className: "desk-window-controls",
                 children: [
+                  {
+                    tag: "section",
+                    attrs: { id: "desk-header-zoom-wrapper", class: "zoom-wrapper", role: "group", "aria-label": "Zoom" },
+                    children: [
+                      { tag: "button", attrs: { id: "desk-zoom-out-btn", type: "button", "aria-label": "Zoom out",
+                        "data-tooltip": "Zoom out (Ctrl+-)", "aria-keyshortcuts": "Control+-",
+                        "aria-disabled": () => String(zoomPercent.get() === ZOOM_MIN) },
+                        on: { click: () => stepZoom(-1) }, text: "-" },
+                      { tag: "button", attrs: { id: "desk-zoom-reset-btn", type: "button",
+                        "aria-label": () => `Zoom, ${zoomPercent.get()}%`, "data-tooltip": "Zoom",
+                        "aria-haspopup": "menu", "aria-controls": "desk-zoom-preset-menu",
+                        "aria-expanded": () => String(zoomMenuOpen.get()) },
+                        on: { click: () => zoomMenuOpen.peek() ? closeZoomMenu(true) : openZoomMenu(),
+                          keydown: (event) => {
+                            if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+                            event.preventDefault();
+                            openZoomMenu(event.key === "ArrowUp");
+                          } },
+                        children: [{ tag: "span", attrs: { id: "desk-header-zoom-value", "aria-live": "polite" },
+                          text: () => `${zoomPercent.get()}%` }] },
+                      { tag: "button", attrs: { id: "desk-zoom-in-btn", type: "button", "aria-label": "Zoom in",
+                        "data-tooltip": "Zoom in (Ctrl+=)", "aria-keyshortcuts": "Control+=",
+                        "aria-disabled": () => String(zoomPercent.get() === ZOOM_MAX) },
+                        on: { click: () => stepZoom(1) }, text: "+" },
+                      zoomMenu,
+                    ],
+                  },
+                  {
+                    tag: "button",
+                    attrs: { id: "desk-header-fullscreen-btn", type: "button", class: "grex-button desk-header-fullscreen-btn",
+                      "aria-label": () => ["Enter fullscreen with titlebar", "Enter borderless fullscreen", "Exit fullscreen"][fullscreenMode()],
+                      "data-tooltip": () => ["Enter fullscreen with titlebar (F11)", "Enter borderless fullscreen (F11)", "Exit fullscreen (Esc)"][fullscreenMode()],
+                      "aria-pressed": () => String(Boolean(fullscreenMode())), disabled: () => !canToggleFullscreen() },
+                    on: { click: toggleFullscreen },
+                    children: [fullscreenIcons[0]],
+                  },
                   windowButton("desk-win-min", "win_minimize", "Minimize"),
                   windowButton("desk-win-max", "win_toggle_maximize",
                     () => maximized.get() ? "Restore" : "Maximize",
@@ -1148,42 +1672,33 @@ export function mountGroxyDeskWorkbench(rootEl, options = {}) {
         type: "Section",
         tag: "section",
         className: "desk-stage-locked",
+        attrs: { inert: aboutOpen },
         props: { label: "Locked IDE Workbench Stage" },
         children: [
           {
             type: "Stack",
             tag: "nav",
             id: "desk-activity-rail",
-            attrs: {
-              id: "desk-activity-rail",
-              role: "tablist",
-              "aria-label": "Activity Rail",
-            },
+            attrs: { id: "desk-activity-rail", "aria-label": "Activity Rail" },
             className: "desk-activity-rail",
-            on: { keydown: handleTablistKeydown },
             children: [
-              studioTab("code", "Code & Grex Studio", "code"),
-              studioTab("database", "Database Studio", "database"),
-              studioTab("browser", "Browser & Radar", "browser"),
-              auxiliaryRailTab("desk-tab-grex", "Grex Visual Builder", "grex", () => {
-                setActiveStudio("code");
-                store.workbenchMode.set("split");
-                focusSelector("#desk-preview-surface");
+              railAction("desk-rail-settings-btn", "Settings", settingsGear, toggleSettings, {
+                "aria-controls": "desk-settings-panel", "aria-expanded": () => String(store.settingsActive.get()),
               }),
-              auxiliaryRailTab("desk-tab-fleet", "Server & Fleet", "fleet", () => {
-                setActiveStudio("code");
-                focusSelector("#desk-grisp-supervisor");
+              railAction("desk-rail-uploads-btn", "Uploads & Media Library",
+                deskIcon(doc, "uploads", "desk-rail-icon", "30"), () => openSettings("Uploads"), {
+                  "aria-controls": "desk-settings-panel",
+                }),
+              railAction("desk-rail-theme-btn", "Quick Theme Picker", deskThemeSwatch(doc, null, "26"), toggleThemePicker, {
+                "aria-controls": "desk-db-theme-picker", "aria-expanded": () => String(themePickerOpen.get()),
               }),
-              railQuickAction(
-                "desk-action-settings",
-                "Settings",
-                "settingsOutline",
-                () => toggleTheme(),
-                "desk-rail-spacer"
-              ),
-              railQuickAction("desk-action-shortcuts", "Command Search (Ctrl+K)", "search", () =>
-                showCommandSearch()
-              ),
+              deskRailWatermark(doc),
+              railAction("desk-rail-user-btn", "Account & Connection Profile",
+                deskIcon(doc, "user", "desk-rail-icon desk-rail-icon-user", "26", "currentColor", "0 0 512 512"),
+                inDatabase(db.openConnectionProfile), {
+                  "aria-haspopup": "dialog", "aria-controls": "desk-db-conn-drawer",
+                  "aria-expanded": () => String(store.dbDrawerOpen.get()),
+                }),
             ],
           },
           {
@@ -1192,11 +1707,26 @@ export function mountGroxyDeskWorkbench(rootEl, options = {}) {
             id: "desk-workspace-stage",
             attrs: { id: "desk-workspace-stage" },
             className: "desk-main",
-            props: { label: "Groxy Desk Studio Workspace" },
+            props: { label: "DataGrab Studio Workspace" },
             children: [
-              studioTabpanel("database", "Database Studio", [
-                createDBStudioPanelNode(store, actions, doc),
-              ]),
+              createSettingsPanel(store, {
+                openDatabaseDrawer, closeSettings, selectTheme, themeFavorite, category: settingsCategory,
+                persistStartup,
+                startupTables: db.startupTables,
+                changeZoomPolicy, setTransferFolder, apiClient,
+                canApplyUpload: db.hasTable,
+                applyUpload: db.applyUpload,
+                forgetUpload: db.forgetUpload,
+                mediaTarget: db.mediaTarget,
+                reviewMedia: async (request) => {
+                  await db.reviewMedia(request);
+                  returnToDatabase("#db-mutate-apply-btn");
+                },
+                activeConnection: db.activeConnection, disconnect: db.disconnect,
+                connectionBusy: db.connectionBusy, connectionMessage: db.connectionMessage,
+                shortcuts: [...shortcuts.values()].map(({ shortcut, label }) => [shortcut, label]),
+              }, doc, win),
+              studioTabpanel("database", "Database Studio", [database.node]),
               studioTabpanel("browser", "Browser & Radar", [
                 createRadarPanelNode(store, apiClient, doc),
               ]),
@@ -1206,6 +1736,8 @@ export function mountGroxyDeskWorkbench(rootEl, options = {}) {
                   tag: "section",
                   className: "desk-workspace-grid",
                   attrs: {
+                    id: "desk-code-panel",
+                    hidden: () => !studioIsVisible("code"),
                     "data-sidebar-collapsed": () =>
                       store.codeSidebarCollapsed.get() ? "true" : "false",
                   },
@@ -1337,7 +1869,7 @@ export function mountGroxyDeskWorkbench(rootEl, options = {}) {
                       type: "Section",
                       tag: "section",
                       className: "desk-code-right-rail",
-                      props: { label: "Unified Groxy AI Co-Pilot, 22-Rule Scorecard and Safety Snapshots" },
+                      props: { label: "Unified Grex AI Co-Pilot, 22-Rule Scorecard and Safety Snapshots" },
                       children: [
                         createGroxySidebarNode(store, actions),
                         createScorecardPanelNode(store, actions, doc),
@@ -1357,81 +1889,31 @@ export function mountGroxyDeskWorkbench(rootEl, options = {}) {
         id: "desk-status-bar",
         attrs: {
           id: "desk-status-bar",
-          role: "status",
           "aria-label": "IDE Status Bar",
-          hidden: true,
-          "aria-hidden": "true",
+          "data-connected": () => String(Boolean(store.dbConnectionStatus.get())),
         },
         className: "desk-footer desk-ide-statusbar",
+        children: [database.status],
+      },
+      menuDialog,
+      aboutDialog,
+      onboarding.spotlight,
+      onboarding.node,
+      {
+        tag: "aside",
+        attrs: { id: "desk-startup-splash", role: "status", "aria-label": "Loading DataGrab" },
+        tokens: { "--grex-splash-duration": `${STARTUP_SPLASH_MS}ms` },
         children: [
-          {
-            type: "Stack",
-            tag: "section",
-            className: "desk-statusbar-group",
-            children: [
-              {
-                type: "Text",
-                tag: "span",
-                id: "desk-status-ssh",
-                attrs: { id: "desk-status-ssh" },
-                className: "desk-status-item desk-mono",
-                props: {
-                  text: () => {
-                    const tunnels = store.dbTunnels.get();
-                    if (tunnels.length > 0 && tunnels[0].pinned_fingerprint) {
-                      return `SSH: ${tunnels[0].pinned_fingerprint}`;
-                    }
-                    return "SSH: Loopback 127.0.0.1 (SHA256 Pinned)";
-                  },
-                },
-              },
-              {
-                type: "Text",
-                tag: "span",
-                id: "desk-status-safety",
-                attrs: { id: "desk-status-safety" },
-                className: "desk-status-item",
-                props: {
-                  text: () =>
-                    `GROXY-SAFE-001: Armed (${store.snapshots.get().length} Snapshots)`,
-                },
-              },
-            ],
-          },
-          {
-            type: "Stack",
-            tag: "section",
-            className: "desk-statusbar-group",
-            children: [
-              {
-                type: "Text",
-                tag: "span",
-                id: "desk-status-grisp",
-                attrs: { id: "desk-status-grisp" },
-                className: "desk-status-item desk-mono",
-                props: {
-                  text: () => {
-                    const list = store.workers.get();
-                    if (list.length > 0) {
-                      const ports = list.map((w) => `:${w.port}`).join(", ");
-                      return `Grisp: ${list.length} Active (${ports})`;
-                    }
-                    return "Grisp: 0 Active (Idle)";
-                  },
-                },
-              },
-              {
-                type: "Text",
-                tag: "span",
-                id: "desk-status-adr025c",
-                attrs: { id: "desk-status-adr025c" },
-                className: "desk-status-item desk-mono",
-                props: {
-                  text: "Groxy Desk v1.5.0 | ADR-025c Exact Wire | Grex JS v1.0.0",
-                },
-              },
-            ],
-          },
+          { tag: "section", attrs: { class: "desk-splash-hero", "aria-hidden": "true" }, children: [
+            datagrabBadge(doc, "desk-splash-emblem", 116),
+            { tag: "h2", text: "DATAGRAB" },
+          ] },
+          { tag: "section", attrs: { class: "desk-splash-bubbles", "aria-hidden": "true" },
+            children: Array.from({ length: 9 }, () => ({ tag: "span" })) },
+          { tag: "section", attrs: { class: "desk-splash-readout" }, children: [
+            { tag: "span", attrs: { class: "desk-splash-version" }, text: `v${version}` },
+            deskIcon(doc, "splashDots"),
+          ] },
         ],
       },
     ],
@@ -1442,6 +1924,26 @@ export function mountGroxyDeskWorkbench(rootEl, options = {}) {
     rootEl.removeChild(rootEl.firstChild);
   }
   rootEl.appendChild(rendered.element);
+  const fullscreenButton = rendered.element.querySelector("#desk-header-fullscreen-btn");
+  const windowControls = fullscreenButton.parentNode;
+  const minimizeButton = rendered.element.querySelector("#desk-win-min");
+  const stopFullscreenControl = effect(() => {
+    const mode = fullscreenMode();
+    const focused = doc.activeElement === fullscreenButton;
+    if (mode === 2) rendered.element.appendChild(fullscreenButton);
+    else if (fullscreenButton.parentNode !== windowControls) windowControls.insertBefore(fullscreenButton, minimizeButton);
+    if (fullscreenButton.firstChild !== fullscreenIcons[mode]) fullscreenButton.replaceChildren(fullscreenIcons[mode]);
+    if (focused && doc.activeElement !== fullscreenButton) fullscreenButton.focus({ preventScroll: true });
+  });
+  const stopTooltips = mountDeskTooltips(rendered.element, doc, win);
+  if (WORKSPACE_TARGETS[initialWorkspace]) openWorkspace(initialWorkspace, false);
+  const splash = rendered.element.querySelector("#desk-startup-splash");
+  const splashTimer = setTimeout(() => {
+    splash.parentNode?.removeChild(splash);
+    startupReady = true;
+    if (installOnboarding) syncOnboarding();
+  }, win?.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ? 300 : STARTUP_SPLASH_MS);
+  splashTimer.unref?.();
 
   const previewHostEl =
     rendered.element && typeof rendered.element.querySelector === "function"
@@ -1471,23 +1973,94 @@ export function mountGroxyDeskWorkbench(rootEl, options = {}) {
     previewBridge = null;
   }
 
-  let onUndoKeydown = null;
-  if (doc && typeof doc.addEventListener === "function") {
-    onUndoKeydown = (ev) => {
-      const k = String(ev.key || "").toLowerCase();
-      if ((ev.ctrlKey || ev.metaKey) && k === "z" && !ev.shiftKey) {
-        if (actions.undoStudioLayout()) {
-          if (typeof ev.preventDefault === "function") ev.preventDefault();
-        }
-      } else if ((ev.ctrlKey || ev.metaKey) && k === "k") {
-        if (typeof ev.preventDefault === "function") ev.preventDefault();
-        showCommandSearch();
-      }
-    };
-    doc.addEventListener("keydown", onUndoKeydown);
+  const onFullscreenEscape = (event) => {
+    if (event.key === "Escape" && !event.defaultPrevented && !event.isComposing && fullscreenMode()) {
+      event.preventDefault();
+      event.stopPropagation?.();
+      void exitFullscreen();
+    }
+  };
+  const onScreenEscape = (event) => {
+    if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+    if (themePickerOpen.peek()) {
+      event.preventDefault();
+      event.stopPropagation?.();
+      closeThemePicker(true);
+      return;
+    }
+    if (zoomMenuOpen.peek()) {
+      event.preventDefault();
+      event.stopPropagation?.();
+      closeZoomMenu(true);
+      return;
+    }
+    if (event.target?.closest?.("#desk-onboarding-tour") ||
+        store.dbDrawerOpen.peek() || dialogOpen.peek() ||
+        (!aboutOpen.peek() && !store.settingsActive.peek())) return;
+    event.preventDefault();
+    event.stopPropagation?.();
+    if (aboutOpen.peek()) closeAbout();
+    else closeSettings();
+  };
+  const onPopupOutside = (event) => {
+    if (zoomMenuOpen.peek() && !event.target?.closest?.("#desk-zoom-reset-btn, #desk-zoom-preset-menu")) closeZoomMenu();
+    if (themePickerOpen.peek() && !event.target?.closest?.("#desk-rail-theme-btn, #desk-db-theme-picker")) closeThemePicker();
+  };
+  const dismissThemePicker = () => closeThemePicker();
+  doc.addEventListener("pointerdown", onPopupOutside);
+  doc.addEventListener("focusin", onPopupOutside);
+  win?.addEventListener?.("resize", dismissThemePicker);
+  win?.addEventListener?.("blur", dismissThemePicker);
+  onboarding.mount(rendered.element);
+  if (!installOnboarding) {
+    if (onboardingSeen) rememberOnboarding();
+    if (webview) syncOnboarding();
+    else if (!onboardingSeen) replayOnboarding();
   }
+  const stopOnboardingLayout = effect(() => {
+    zoomPercent.get();
+    store.activeStudio.get();
+    store.settingsActive.get();
+    onboarding.position();
+  });
+  doc.addEventListener("keydown", onFullscreenEscape, true);
+  const stopMenus = menus.listen();
+  doc.addEventListener("keydown", onScreenEscape, true);
+  const onShortcut = (event) => {
+    if (event.defaultPrevented || event.isComposing || event.altKey) return;
+    const key = String(event.key || "").toLowerCase();
+    const control = event.ctrlKey || event.metaKey;
+    if (control && ["=", "+", "-", "0"].includes(key)) {
+      event.preventDefault();
+      if (key === "0") setZoom(ZOOM_DEFAULT);
+      else stepZoom(key === "-" ? -1 : 1);
+      return;
+    }
+    if (store.dbDrawerOpen.peek() || dialogOpen.peek() || aboutOpen.peek()) return;
+    if (control && !event.shiftKey && key === ",") {
+      event.preventDefault();
+      toggleSettings();
+      return;
+    }
+    const entry = shortcuts.get(`${control ? "ctrl+" : ""}${event.shiftKey ? "shift+" : ""}${key}`);
+    if (!entry || entry.disabled?.()) return;
+    if (Object.values(keyEdit).includes(entry) &&
+        (textControl(event.target) || !["z", "a"].includes(key) && !studioIsVisible("database") ||
+          key === "c" && String(win?.getSelection?.() || ""))) return;
+    event.preventDefault();
+    if (event.repeat && (key === "f11" || key === "n")) return;
+    menus.invoke(entry, event.target);
+  };
+  const onControlWheel = (event) => {
+    if (event.ctrlKey) zoomFromWheel(event);
+  };
+  doc.addEventListener("keydown", onShortcut);
+  doc.addEventListener("wheel", onControlWheel, { capture: true, passive: false });
+  doc.addEventListener("fullscreenchange", syncFullscreen);
+  syncFullscreen();
 
   let onHashChange = null;
+  let stopZoomStorage = () => {};
   if (win && typeof win.addEventListener === "function") {
     onHashChange = () => {
       const fromHash = win.location ? parseStudioHash(win.location.hash) : "";
@@ -1496,22 +2069,24 @@ export function mountGroxyDeskWorkbench(rootEl, options = {}) {
       }
     };
     win.addEventListener("hashchange", onHashChange);
+    const onZoomStorage = (event) => {
+      if (event.key !== ZOOM_STORAGE_KEY) return;
+      const value = Number(event.newValue ?? ZOOM_DEFAULT);
+      if (validZoom(value)) setZoom(value, false);
+    };
+    win.addEventListener("storage", onZoomStorage);
+    stopZoomStorage = () => win.removeEventListener("storage", onZoomStorage);
   }
 
-  applyDeskTheme(store.themeMode.peek(), doc, null).catch(() => {});
+  applyDeskTheme(store.themeMode.peek(), doc, null, win);
 
   let onWebViewMsg = null;
   if (webview && typeof webview.addEventListener === "function") {
     onWebViewMsg = (event) => {
-      let msg = event && event.data ? event.data : null;
-      if (typeof msg === "string") {
-        try {
-          msg = JSON.parse(msg);
-        } catch {
-          msg = null;
-        }
-      }
-      if (msg?.type === "groxy-browser-status") {
+      const msg = parseNativeMessage(event);
+      if (msg?.type === "groxy-google-export-error") {
+        showDialog("text", "Export", msg.message);
+      } else if (msg?.type === "groxy-browser-status") {
         if (msg.origin !== store.browserStatus.peek().origin) {
           store.browserSelection.set(null);
           store.browserBrand.set(null);
@@ -1528,14 +2103,36 @@ export function mountGroxyDeskWorkbench(rootEl, options = {}) {
         store.browserBrand.set(msg);
       } else if (msg?.type === "groxy-window-state" && typeof msg.maximized === "boolean") {
         maximized.set(msg.maximized);
-        nativeWindow.set(typeof webview.postMessage === "function");
+        nativeFullscreen.set([1, 2].includes(msg.fullscreenMode) ? msg.fullscreenMode : 0);
+        if (!nativeWindow.peek()) {
+          nativeWindow.set(typeof webview.postMessage === "function");
+          syncNativeTheme(previewedTheme || store.themeMode.peek());
+        }
+        if (msg.fullscreenTransition === true) settleFullscreen(msg.fullscreen === true, msg.fullscreenBottomInset);
+      } else if (msg?.type === "groxy-window-open-error") {
+        dialogTitle.set("New Window");
+        dialogText.set(msg.message || "DataGrab could not open a new window.");
+        dialogOpen.set(true);
+      } else if (msg?.type === "groxy-table-redocked" && msg.spreadsheet) {
+        store.settingsActive.set(false);
+        setActiveStudio("database");
+        db.openSpreadsheet(msg.spreadsheet).then(() => focusSelector("#db-undock-table-btn")).catch((error) => {
+          dialogTitle.set("Re-dock Spreadsheet");
+          dialogText.set(error.message);
+          dialogOpen.set(true);
+        });
+      } else if (msg?.type === "groxy-menu-text" && dialogOpen.peek() &&
+          msg.title === dialogTitle.peek() && typeof msg.text === "string") {
+        dialogText.set(msg.text);
       } else if (msg?.type === "groxy-desk-session") {
         apiClient.setSession({
           baseUrl: msg.url || "",
           bearerToken: msg.bearer_token || "",
           csrfToken: msg.csrf_token || "",
         });
+        syncOnboarding();
         hydrateWorkspace();
+        persistLastZoom();
       }
     };
     webview.addEventListener("message", onWebViewMsg);
@@ -1556,13 +2153,29 @@ export function mountGroxyDeskWorkbench(rootEl, options = {}) {
     toggleTheme,
     element: rendered.element,
     dispose() {
+      onboardingDisposed = true;
+      clearTimeout(splashTimer);
+      splash.parentNode?.removeChild(splash);
+      stopOnboardingLayout();
+      onboarding.dispose();
       stopPreviewEffect();
       if (previewBridge) {
         previewBridge.dispose();
       }
-      if (doc && onUndoKeydown && typeof doc.removeEventListener === "function") {
-        doc.removeEventListener("keydown", onUndoKeydown);
-      }
+      stopMenus();
+      doc.removeEventListener("pointerdown", onPopupOutside);
+      doc.removeEventListener("focusin", onPopupOutside);
+      win?.removeEventListener?.("resize", dismissThemePicker);
+      win?.removeEventListener?.("blur", dismissThemePicker);
+      stopZoomStorage();
+      stopTooltips();
+      stopFullscreenControl();
+      fullscreenAnimation?.cancel();
+      doc.removeEventListener("keydown", onShortcut);
+      doc.removeEventListener("keydown", onFullscreenEscape, true);
+      doc.removeEventListener("wheel", onControlWheel, true);
+      doc.removeEventListener("fullscreenchange", syncFullscreen);
+      doc.removeEventListener("keydown", onScreenEscape, true);
       if (win && onHashChange && typeof win.removeEventListener === "function") {
         win.removeEventListener("hashchange", onHashChange);
       }
@@ -1576,6 +2189,14 @@ export function mountGroxyDeskWorkbench(rootEl, options = {}) {
       rendered.dispose();
     },
   };
+}
+
+function parseNativeMessage(event) {
+  try {
+    return typeof event?.data === "string" ? JSON.parse(event.data) : event?.data;
+  } catch {
+    return null;
+  }
 }
 
 if (

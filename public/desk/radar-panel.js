@@ -29,7 +29,7 @@ export function createRadarPanelNode(store, api, doc) {
   function native(type, args = {}) {
     const bridge = globalThis.window?.chrome?.webview;
     if (!bridge) {
-      message.set("Open Groxy Desk for Windows to use the built-in browser.");
+      message.set("Open DataGrab for Windows to use the built-in browser.");
       return;
     }
     bridge.postMessage(JSON.stringify({ type, ...args }));
@@ -110,13 +110,13 @@ export function createRadarPanelNode(store, api, doc) {
         className: "desk-badge-row",
         children: [
           button("Capture selected text", () => native("groxy-browser-capture"), () => !store.browserStatus.get().origin),
-          button("Add selection to Groxy AI prompt", () => {
+          button("Add selection to Grex AI prompt", () => {
             const selection = store.browserSelection.peek();
             if (!selection?.text) return;
             const reference = `Quoted research reference from ${selection.origin}\n${selection.text}`;
             store.groxyPrompt.set([store.groxyPrompt.peek(), reference].filter(Boolean).join("\n\n"));
             store.browserSelection.set(null);
-            message.set("Review the captured text in your Groxy AI prompt before sending.");
+            message.set("Review the captured text in your Grex AI prompt before sending.");
           }, () => !store.browserSelection.get()?.text),
         ],
       },
@@ -177,8 +177,8 @@ export function createRadarPanelNode(store, api, doc) {
         const state = setup.get();
         if (!state) return "";
         return [
-          state.research_configured ? "Radar origin configured." : "Configure GROXY_DESK_RADAR_ORIGIN.",
-          state.cms_configured ? "CMS origin and bearer configured." : "Configure GROXY_DESK_CMS_ORIGIN and GROXY_DESK_CMS_MCP_BEARER.",
+          state.research_configured ? "Radar origin configured." : "Configure GREX_DESK_RADAR_ORIGIN.",
+          state.cms_configured ? "CMS origin and bearer configured." : "Configure GREX_DESK_CMS_ORIGIN and GREX_DESK_CMS_MCP_BEARER.",
         ].join(" ");
       }),
       {

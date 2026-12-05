@@ -1,0 +1,305 @@
+### Architectural Critique & Redesign Specification: Groxy Desk v1.3.0 (`GROXY-DESK-SPEC-130.md`)
+
+---
+
+### 1. Visual Audit: `desk1.png`–`desk5.png` vs. VS Code, DbGate & Coolify
+
+A forensic inspection of the live screenshots reveals why Groxy Desk v1.2.0 still feels like an unstyled web application rather than an enterprise-grade desktop developer tool:
+
+```
+Current v1.2.0 Web-Form Ergonomics (desk1.png / desk5.png)
+┌──────────────────────────────────────────────────────────────────────────────┐
+│ [Groxy Desk v1.2.0]   [Database Studio] [Browser & Radar] [Code & Grex]  [☾] │  ← Bulky pill tabs (38px)
+├──────────────────────────────────────────────────────────────────────────────┤
+│ ┌──────────────────────────┐ ┌─────────────────────────────────────────────┐ │
+│ │ Card: Workspace & grabman│ │ Card: Active File Preview                   │ │  ← Floating 24px-padding
+│ │ [Refresh Files]          │ │ [Run grab check & format]                   │ │    cards with huge gutters
+│ │ Input: [               ] │ │                                             │ │
+│ │ Select: [Standard   ▼]   │ │ Card: Grex Studio Composer                  │ │  ← Native unstyled HTML
+│ └──────────────────────────┘ └─────────────────────────────────────────────┘ │    form controls
+│                                                                            ▲ │
+│                                                        Page Scrollbar ──── █ │  ← Vertical page scroll!
+│                                                                            ▼ │
+└──────────────────────────────────────────────────────────────────────────────┘
+
+Target v1.3.0 Desktop IDE Architecture (DbGate / VS Code / Coolify Density)
+┌──────────────────────────────────────────────────────────────────────────────┐
+│ File  Edit  View  Database  Tools  Help  │  [Ctrl+K Search]  │ 127.0.0.1:9490  [☾]│  ← 32px Menu/Command Bar
+├────┬─────────────────────────┬────────────────────────────────┬──────────────┤
+│[≡] │ 240px Left Sidebar      │ Center Workspace (Tabbed)      │ 280px Right  │  ← 100vh Locked Viewport
+│[🗄]│ ├─ Connections          │ ├─ SQL Editor Tabs (26px)      │ ├─ ADR-025c  │    (Zero page scroll)
+│[🌐]│ └─ Schema Tree          │ ├─ Spreadsheet Grid (28px rows)│ │  Inspector │
+│[⚡]│    ├─ Tables (36)       │ └─ Split Live Canvas           │ └─ Snapshots │
+│[⚙] │    └─ Views             │                                │              │
+├────┴─────────────────────────┴────────────────────────────────┴──────────────┤
+│ ● Connected: PostgreSQL 18 (127.0.0.1:15432) │ Grisp: 8765 │ ADR-025c Wire │  ← 24px Bottom Status Bar
+└──────────────────────────────────────────────────────────────────────────────┘
+```
+
+#### Detailed Breakdown of Current Flaws
+
+*   **Oversized Vertical Cards & Low Canvas Density (`desk1.png`, `desk5.png`):**
+    *   In `desk1.png` and `desk5.png`, the workspace relies on floating cards with `24px–32px` internal padding and wide margins. This card-based layout consumes over 45% of the viewport on gutters, borders, and margins.
+    *   By contrast, **DbGate** (`desk2.png`) and **Coolify** use edge-to-edge structural panes with hairline `1px solid #262a33` dividers, ensuring near 100% utility of available pixels.
+*   **Vertical Document Scrolling (`desk1.png`, `desk5.png`):**
+    *   Both screenshots expose a visible browser window scrollbar on the right edge. Critical operational tools—such as the Grisp Multi-Worker Supervisor, Step 5 Fleet panel, Namecheap DNS Wizard, and Pre-Mutation Snapshot history—are pushed below the fold.
+    *   A true IDE shell never scrolls as a page: the outer layout is strictly locked to `100vh`, and only internal content containers (the file tree, editor, data grid, or chat feed) scroll within their dedicated panes.
+*   **Unstyled Native Browser Form Controls (`desk1.png`, `desk5.png`):**
+    *   Form elements (`Target Subdirectory`, `Project Name`, `Allowlisted HTTPS address`, `Genre slug`) render as plain white HTML text boxes with default user-agent outlines.
+    *   Dropdowns (`Blueprint Profile`, `Edge Proxy`, `Browser width 45%`) render as unstyled system `<select>` elements. Modern developer tools use custom semantic dark inputs with monospace typography, subtle focus rings, and explicit height constraints (`26px–28px`).
+*   **Missing Window Chrome & Desktop Navigation:**
+    *   The top header in `desk1.png` and `desk5.png` features an oversized text title and bulky horizontal pills (`Database Studio`, `Browser & Radar`, `Code & Grex Studio`).
+    *   Missing entirely are an application menu bar (`File`, `Edit`, `View`, `Database`, `Tools`, `Help`), an omnipresent Command Palette (`Ctrl+K`), and a far-left vertical activity rail.
+*   **Missing Pinned Bottom Status Bar:**
+    *   In `desk2.png`, DbGate features a pinned bottom status bar displaying active database path, connection state (`● Connected`), dialect version (`SQLite 3.53.4`), and query sync time.
+    *   Groxy Desk currently relegates connection status to a floating header badge (`127.0.0.1:9490 Authenticated`), lacking live feedback for Grisp workers, active SSH fingerprints, and `GROXY-SAFE-001` snapshot guards.
+
+---
+
+### 2. Desktop IDE Shell Architecture (`100vh` Locked Viewport)
+
+The redesign establishes a permanent, zero-page-scroll layout matching **VS Code**, **DbGate**, and **Coolify**:
+
+#### 2.1 Top IDE Menu & Command Bar (`32px` Height)
+*   **Semantic Container:** `<header id="desk-header" class="desk-ide-header" role="banner">`
+*   **Dimensions & Surface:** `height: 32px; min-height: 32px; background: var(--grex-surface); border-bottom: 1px solid var(--grex-border);`
+*   **Component Architecture:**
+    1.  **Application Menu Bar (`<nav role="menubar">`):** Semantic buttons (`File`, `Edit`, `View`, `Database`, `Browser`, `Tools`, `Help`) with keyboard access keys (`Alt+F`, `Alt+E`...) and compact dropdown menus for workspace actions.
+    2.  **Centered Command Search Bar (`#desk-command-search`):** A centered `Ctrl+K` input field with monospace placeholder text (`Search files, run SQL, or ask Groxy AI...`) serving as the command palette.
+    3.  **Active Workspace Badge:** A pill showing the current open workspace directory (e.g., `app-demo`).
+    4.  **Host Status & Theme Controls:** `#desk-host-status-badge` (`127.0.0.1:9490 Authenticated`) and `#desk-theme-toggle` (toggling Dark Obsidian `#0f1115` vs. Clean Light `#f8fafc`).
+
+#### 2.2 Far-Left Vertical Activity Icon Rail (`48px` Width)
+*   **Semantic Container:** `<nav id="desk-activity-rail" class="desk-activity-rail" role="tablist" aria-label="Activity Rail">`
+*   **Dimensions & Surface:** `width: 48px; min-width: 48px; height: calc(100vh - 56px); background: var(--grex-surface); border-right: 1px solid var(--grex-border);`
+*   **Activity Icons (`grab-ide-icons` SVG):**
+    *   **Explorer & Code (`#desk-tab-code`):** `aria-controls="desk-panel-code"`, title="Explorer & Vibe-Coding Studio".
+    *   **Database Studio (`#desk-tab-database`):** `aria-controls="desk-panel-database"`, title="Database Studio (DbGate Parity)".
+    *   **Browser & Radar (`#desk-tab-browser`):** `aria-controls="desk-panel-browser"`, title="Browser Co-Pilot & Radar".
+    *   **Grex Visual Builder (`#desk-tab-grex`):** `aria-controls="desk-panel-code"`, activates the embedded split-preview canvas.
+    *   **Server & Fleet (`#desk-tab-fleet`):** `aria-controls="desk-panel-code"`, opens the Coolify-inspired supervisor and fleet manager.
+    *   **Bottom Anchor:** Settings (`#desk-action-settings`) and Keyboard Shortcuts (`#desk-action-shortcuts`).
+
+#### 2.3 Dense Collapsible Sidebars & Center Panes (`12px–13px` Typography)
+*   **Database Studio (DbGate Parity in `#desk-panel-database`):**
+    *   *Left Sidebar (`240px`, `#desk-db-sidebar`):* Quick-switch connection selector (PostgreSQL 18, MariaDB 11.8, SQLite) and an expandable schema tree showing 36+ tables, views, and triggers with inline search filtering (`#desk-db-object-filter`).
+    *   *Center Workspace (`#desk-db-center`):* Top action toolbar with `24px` icon buttons (`Run`, `Format`, `Export CSV/XLSX/JSON/SQL`, `ER Diagram`, `Schema Diff`), a multi-tab SQL editor, and a spreadsheet grid featuring `28px` row heights, sticky headers, zebra striping, and `font-variant-numeric: tabular-nums`.
+    *   *Right Inspector (`280px`, `#desk-db-inspector`):* ADR-025c exact-decimal cell editor, pre-mutation SHA-256 snapshot status, and `GROXY-SAFE-001` single-use approval drawer.
+*   **Server & Fleet Sidebar (Coolify Density):**
+    *   Sidebar surface `#181b20` with `#0f1115` nested cards and `1px solid #262a33` borders.
+    *   Service health pills: `● Grisp :8765 (Healthy)`, `● Grisp :8766 (Healthy)` with real-time process reload/restart triggers.
+
+#### 2.4 Pinned Bottom IDE Status Bar (`24px` Height)
+*   **Semantic Container:** `<footer id="desk-status-bar" class="desk-ide-statusbar" role="status">`
+*   **Dimensions & Surface:** `height: 24px; min-height: 24px; background: var(--grex-surface); border-top: 1px solid var(--grex-border); font-size: 11px;`
+*   **Live Pinned Indicators:**
+    *   **Database Connection Pill (`#desk-status-db`):** `● Connected: PostgreSQL 18 (127.0.0.1:15432)` (Emerald `#10b981`) or `○ No DB Connected` (muted text, 1-click modal launcher).
+    *   **SSH Tunnel Fingerprint (`#desk-status-ssh`):** Pinned host key `SHA256:4a8f...` or `Loopback Only`.
+    *   **Snapshot Safety Guard (`#desk-status-safety`):** `GROXY-SAFE-001: Armed (0 Pending)`.
+    *   **Grisp Worker Pool (`#desk-status-grisp`):** `Grisp: 2 Active (:8765, :8766)`.
+    *   **Numeric Fidelity & Encoding (`#desk-status-adr025c`):** `ADR-025c Exact Wire | UTF-8 | Grex JS`.
+
+---
+
+### 3. Concrete CSS Architecture for `C:\Development\datagrab.progress`
+
+```css
+/* ==========================================================================
+   Groxy Desk v1.3.0 High-Density Design System Tokens (desk.css)
+   ========================================================================== */
+:root[data-grex-theme="dark"] {
+  --grex-base: #0f1115;              /* Dark Obsidian base */
+  --grex-surface: #181b20;           /* Elevated panels & toolbars */
+  --grex-surface-hover: #22262e;     /* Interactive hover surface */
+  --grex-surface-active: #2b303a;    /* Active tab/item surface */
+  --grex-border: #262a33;            /* Hairline structural border */
+  --grex-text: #e6edf3;              /* High-contrast text (12.5:1) */
+  --grex-text-muted: #8b949e;        /* Accessible muted text (5.2:1) */
+  --grex-accent: #10b981;            /* GRAB Emerald accent */
+  --grex-accent-hover: #059669;      /* Darker emerald hover */
+  --grex-focus-ring: #3b82f6;        /* Standardized focus indicator */
+
+  --desk-header-h: 32px;
+  --desk-statusbar-h: 24px;
+  --desk-rail-w: 48px;
+  --desk-sidebar-w: 240px;
+  --desk-inspector-w: 280px;
+  --desk-row-h: 28px;
+}
+
+:root[data-grex-theme="light"] {
+  --grex-base: #f8fafc;
+  --grex-surface: #ffffff;
+  --grex-surface-hover: #f1f5f9;
+  --grex-surface-active: #e2e8f0;
+  --grex-border: #cbd5e1;
+  --grex-text: #0f172a;
+  --grex-text-muted: #475569;
+  --grex-accent: #059669;
+  --grex-accent-hover: #047857;
+  --grex-focus-ring: #2563eb;
+
+  --desk-header-h: 32px;
+  --desk-statusbar-h: 24px;
+  --desk-rail-w: 48px;
+  --desk-sidebar-w: 240px;
+  --desk-inspector-w: 280px;
+  --desk-row-h: 28px;
+}
+
+/* 100vh Locked Layout Shell */
+html, body, #desk-root {
+  height: 100vh;
+  max-height: 100vh;
+  overflow: hidden;
+  margin: 0;
+  padding: 0;
+  background-color: var(--grex-base);
+  color: var(--grex-text);
+  font-family: "Urbanist", "Segoe UI", system-ui, sans-serif;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+#desk-root {
+  display: flex;
+  flex-direction: column;
+}
+
+/* 32px Top Menu & Command Bar */
+.desk-ide-header {
+  height: var(--desk-header-h);
+  background: var(--grex-surface);
+  border-bottom: 1px solid var(--grex-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 8px;
+  z-index: 50;
+}
+
+/* Main Viewport Container (Below Header, Above Status Bar) */
+.desk-stage-locked {
+  display: flex;
+  flex-direction: row;
+  height: calc(100vh - var(--desk-header-h) - var(--desk-statusbar-h));
+  overflow: hidden;
+}
+
+/* 48px Activity Icon Rail */
+.desk-activity-rail {
+  width: var(--desk-rail-w);
+  min-width: var(--desk-rail-w);
+  background: var(--grex-surface);
+  border-right: 1px solid var(--grex-border);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 6px 0;
+  gap: 6px;
+  z-index: 40;
+}
+
+.desk-rail-btn {
+  width: 36px;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  background: transparent;
+  color: var(--grex-text-muted);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.desk-rail-btn[aria-selected="true"],
+.desk-rail-btn:hover {
+  background: var(--grex-surface-active);
+  color: var(--grex-text);
+}
+
+.desk-rail-btn[aria-selected="true"] {
+  border-left: 2px solid var(--grex-accent);
+}
+
+/* Studio Tabpanels */
+.desk-tabpanel {
+  display: flex;
+  flex: 1;
+  height: 100%;
+  overflow: hidden;
+}
+
+.desk-tabpanel[hidden] {
+  display: none !important;
+}
+
+/* High-Density Spreadsheet Data Grid */
+.desk-grid-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: "JetBrains Mono", Consolas, monospace;
+  font-size: 12px;
+}
+
+.desk-grid-table th {
+  height: var(--desk-row-h);
+  background: var(--grex-surface);
+  border-bottom: 1px solid var(--grex-border);
+  position: sticky;
+  top: 0;
+  text-align: left;
+  padding: 0 8px;
+  font-weight: 600;
+  color: var(--grex-text-muted);
+}
+
+.desk-grid-table td {
+  height: var(--desk-row-h);
+  border-bottom: 1px solid var(--grex-border);
+  padding: 0 8px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.desk-grid-table tr:hover td {
+  background: var(--grex-surface-hover);
+}
+
+/* 24px Pinned Bottom Status Bar */
+.desk-ide-statusbar {
+  height: var(--desk-statusbar-h);
+  background: var(--grex-surface);
+  border-top: 1px solid var(--grex-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 8px;
+  font-size: 11px;
+  color: var(--grex-text-muted);
+  z-index: 50;
+}
+```
+
+---
+
+### 4. Preservation of Frozen v1.2.0 Contracts & Invariants
+
+| Contract Layer | Frozen Baseline | Invariant Preservation Strategy in v1.3.0 |
+| :--- | :--- | :--- |
+| **DOM Element IDs** | v1.2.0 / SPEC-120 §6 | **100% Preserved:** `#desk-root`, `#desk-header`, `#desk-workspace-stage`, `#desk-theme-toggle`, `#desk-main-stage`, `#desk-tab-database`, `#desk-tab-browser`, `#desk-tab-code`, `#desk-panel-database`, `#desk-panel-browser`, `#desk-panel-code`, `#desk-db-studio-panel`, `#desk-editor-card`, `#desk-active-file-meta`, `#desk-run-grab-check-btn`, `#desk-editor-code`, `#desk-check-diagnostics`, `#desk-preview-surface`, `#desk-snapshots-card`, `#desk-groxy-sidebar`, and `#desk-author-panel`. |
+| **Pure Grex JS v1.0.0** | Pillar 4 / GREX-SCHEMA-001 | `divCount === 0`, `innerHTMLWriteCount === 0`, zero `eval()` / `new Function()`, zero inline `on*=` handlers, and exclusive use of semantic HTML5 and the 20 Grex elements (`Section`, `Container`, `Grid`, `Stack`, `Card`, `Heading`, `Text`, `Button`, `Nav`, `Form`, `Input`, `Select`, `Tabs`, `Accordion`, `Modal`). |
+| **Go Daemon Backend Routes** | SPEC-001 / SPEC-110 | Strictly untouched at `127.0.0.1:9490`: `/api/db/schema`, `/api/db/query`, `/api/db/export`, `/api/db/import`, `/api/db/diff`, `/api/db/er`, `/api/mcp/layout`, `/api/groxy/chat`, `/api/supervisor/workers`, `/api/fleet/status`, `/api/dns/apply`. |
+| **Numeric Wire Strings** | ADR-025c | Exact base-10 strings (`"0.00"`, large integers) preserved across table cell editors, diff previews, and export generators with zero IEEE-754 floating-point drift. |
+| **Security & Confinement** | Pillar 3 / Pillar 5 | `GRAB-E401` path confinement, `GRAB-E402` WebView2 exact origin allowlisting, `GROXY-SAFE-001` single-use `approval_token` verification, constant-time bearer authentication (`DESK-E403`), and automatic pre-mutation SHA-256 snapshots. |
+| **WCAG AA Contrast** | Pillar 4 / SPEC-120 §6 | Both Dark Obsidian (`#0f1115`) and Clean Light (`#f8fafc`) palettes maintain `>= 4.5:1` contrast for body text and `>= 3.0:1` for UI components, passing `auditAccessibility()` with zero FOUC. |
+
+---
+
+### 5. Implementation Roadmap (`GROXY-DESK-SPEC-130.md`)
+
+The complete specification file has been compiled and published directly to the Studio workspace:
+*   **File:** `GROXY-DESK-SPEC-130.md`
+*   **Target Repo:** `urbanspress/datagrab.progress` (`C:\Development\datagrab.progress`)
+*   **Next Action:** Execute Stage 2 cross-layer security audit and run Stage 3 acceptance tests (`go test`, `node --test tests/*.test.js`, and `python tests/integration_e2e.py`) to verify zero DOM regressions.

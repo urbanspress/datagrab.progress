@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	groxydesk "groxy-desk"
 	"groxy-desk/internal/security"
 )
 
@@ -15,10 +16,10 @@ func TestV020HealthMCPStudioAndBoostSecurityLifecycle(t *testing.T) {
 	srv, wsDir, _ := setupTestServer(t)
 	sess := srv.Session()
 
-	// 1. /_health reports v1.5.0
+	// 1. /_health reports active groxydesk.Version
 	respH, _, rawH := doAPIReq(t, http.MethodGet, sess.URL+"/_health", "", "", nil)
-	if respH.StatusCode != http.StatusOK || !strings.Contains(rawH, `"1.5.0"`) {
-		t.Fatalf("expected v1.5.0 /_health, got status=%d body=%s", respH.StatusCode, rawH)
+	if respH.StatusCode != http.StatusOK || !strings.Contains(rawH, `"`+groxydesk.Version+`"`) {
+		t.Fatalf("expected %s /_health, got status=%d body=%s", groxydesk.Version, respH.StatusCode, rawH)
 	}
 
 	// 2. GET /api/mcp/tools enforces auth+CSRF and exposes 13 tools

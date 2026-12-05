@@ -3,15 +3,29 @@
 package main
 
 import (
+	"groxy-desk/internal/deskenv"
+
+	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
+	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
+	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
+	groxydesk "groxy-desk"
+	"groxy-desk/internal/deskicon"
+	"groxy-desk/internal/security"
 	"groxy-desk/internal/server"
 	"groxy-desk/internal/workspace"
 
@@ -20,36 +34,117 @@ import (
 )
 
 var (
-	user32               = windows.NewLazySystemDLL("user32.dll")
-	kernel32             = windows.NewLazySystemDLL("kernel32.dll")
-	ole32                = windows.NewLazySystemDLL("ole32.dll")
-	procGetModuleHandleW = kernel32.NewProc("GetModuleHandleW")
-	procRegisterClassExW = user32.NewProc("RegisterClassExW")
-	procCreateWindowExW  = user32.NewProc("CreateWindowExW")
-	procDefWindowProcW   = user32.NewProc("DefWindowProcW")
-	procShowWindow       = user32.NewProc("ShowWindow")
-	procSetWindowTextW   = user32.NewProc("SetWindowTextW")
-	procUpdateWindow     = user32.NewProc("UpdateWindow")
-	procGetMessageW      = user32.NewProc("GetMessageW")
-	procTranslateMessage = user32.NewProc("TranslateMessage")
-	procDispatchMessageW = user32.NewProc("DispatchMessageW")
-	procPostQuitMessage  = user32.NewProc("PostQuitMessage")
-	procLoadCursorW      = user32.NewProc("LoadCursorW")
-	procCoInitializeEx   = ole32.NewProc("CoInitializeEx")
-	procCoUninitialize   = ole32.NewProc("CoUninitialize")
+	user32                = windows.NewLazySystemDLL("user32.dll")
+	gdi32                 = windows.NewLazySystemDLL("gdi32.dll")
+	dwmapi                = windows.NewLazySystemDLL("dwmapi.dll")
+	procDwmSetWindowAttr  = dwmapi.NewProc("DwmSetWindowAttribute")
+	procCreateSolidBrush  = gdi32.NewProc("CreateSolidBrush")
+	procDeleteObject      = gdi32.NewProc("DeleteObject")
+	procSetClassLongPtrW  = user32.NewProc("SetClassLongPtrW")
+	kernel32              = windows.NewLazySystemDLL("kernel32.dll")
+	ole32                 = windows.NewLazySystemDLL("ole32.dll")
+	procGetModuleHandleW  = kernel32.NewProc("GetModuleHandleW")
+	procRegisterClassExW  = user32.NewProc("RegisterClassExW")
+	procUnregisterClassW  = user32.NewProc("UnregisterClassW")
+	procCreateWindowExW   = user32.NewProc("CreateWindowExW")
+	procDestroyWindow     = user32.NewProc("DestroyWindow")
+	procDefWindowProcW    = user32.NewProc("DefWindowProcW")
+	procShowWindow        = user32.NewProc("ShowWindow")
+	procUpdateWindow      = user32.NewProc("UpdateWindow")
+	procIsIconic          = user32.NewProc("IsIconic")
+	procSetForeground     = user32.NewProc("SetForegroundWindow")
+	procGetMessageW       = user32.NewProc("GetMessageW")
+	procTranslateMessage  = user32.NewProc("TranslateMessage")
+	procDispatchMessageW  = user32.NewProc("DispatchMessageW")
+	procPostQuitMessage   = user32.NewProc("PostQuitMessage")
+	procLoadCursorW       = user32.NewProc("LoadCursorW")
+	procLoadImageW        = user32.NewProc("LoadImageW")
+	procDestroyIcon       = user32.NewProc("DestroyIcon")
+	procGetSystemMetrics  = user32.NewProc("GetSystemMetrics")
+	procSendMessageW      = user32.NewProc("SendMessageW")
+	procCoInitializeEx    = ole32.NewProc("CoInitializeEx")
+	procCoUninitialize    = ole32.NewProc("CoUninitialize")
+	procSetAppUserModelID = windows.NewLazySystemDLL("shell32.dll").NewProc("SetCurrentProcessExplicitAppUserModelID")
 )
 
 const (
-	csHRedraw     = 0x0002
-	csVRedraw     = 0x0001
-	wsVisible     = 0x10000000
-	cwUseDefault  = ^uintptr(0x7fffffff)
-	swShowDefault = 10
-	wmDestroy     = 0x0002
-	wmSize        = 0x0005
-	idcArrow      = 32512
-	coinitApt     = 0x2
+	csHRedraw           = 0x0002
+	csVRedraw           = 0x0001
+	wsVisible           = 0x10000000
+	wsCaption           = 0x00c00000
+	cwUseDefault        = ^uintptr(0x7fffffff)
+	swShowNormal        = 1
+	swShowMaximized     = 3
+	wmCreate            = 0x0001
+	wmDestroy           = 0x0002
+	wmSize              = 0x0005
+	idcArrow            = 32512
+	coinitApt           = 0x2
+	deskIconID          = deskicon.ResourceID
+	imageIcon           = 1
+	wmSetIcon           = 0x0080
+	iconSmall           = 0
+	iconBig             = 1
+	smCXIcon            = 11
+	smCYIcon            = 12
+	smCXSmIcon          = 49
+	smCYSmIcon          = 50
+	wmSpreadsheetClosed = 0x8001 // WM_APP + 1
+	wmSpreadsheetTheme  = 0x8002 // WM_APP + 2
 )
+
+var (
+	webViewProfileLock sync.Mutex
+	windowHandlers     sync.Map // HWND -> handler on that window's UI thread
+	windowStartupIcons sync.Map // thread ID -> icons for synchronous CreateWindowExW
+	desktopWndProc     = syscall.NewCallback(func(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
+		if msg == wmCreate {
+			if icons, ok := windowStartupIcons.LoadAndDelete(windows.GetCurrentThreadId()); ok {
+				icons.(windowIconPair).apply(hwnd)
+			}
+		}
+		if handler, ok := windowHandlers.Load(hwnd); ok {
+			return handler.(func(uintptr, uint32, uintptr, uintptr) uintptr)(hwnd, msg, wParam, lParam)
+		}
+		result, _, _ := procDefWindowProcW.Call(hwnd, uintptr(msg), wParam, lParam)
+		return result
+	})
+)
+
+type windowIconPair struct{ small, large uintptr }
+
+func (icons windowIconPair) apply(hwnd uintptr) {
+	if icons.small != 0 {
+		procSendMessageW.Call(hwnd, wmSetIcon, iconSmall, icons.small)
+	}
+	if icons.large != 0 {
+		procSendMessageW.Call(hwnd, wmSetIcon, iconBig, icons.large)
+	}
+}
+
+type detachedPane struct {
+	spreadsheetWindow
+	id     uintptr
+	redock bool
+	theme  *spreadsheetIconTheme
+}
+
+// Each spreadsheet window owns its icon handles on its own UI thread.
+// The owner tracks which windows need to recreate their handles.
+type spreadsheetIconTheme struct {
+	sync.Mutex
+	accent  string
+	windows map[uintptr]struct{}
+}
+
+func (theme *spreadsheetIconTheme) update(accent string) {
+	theme.Lock()
+	defer theme.Unlock()
+	theme.accent = accent
+	for hwnd := range theme.windows {
+		procPostMessageW.Call(hwnd, wmSpreadsheetTheme, 0, 0)
+	}
+}
 
 type wndClassExW struct {
 	cbSize        uint32
@@ -80,11 +175,104 @@ type winMsg struct {
 	pt      point
 }
 
-func launchWebViewWindow(sess server.SessionCredentials, stateDir, workspaceDir string, debug bool) error {
-	return launchWebViewWindowWithController(sess, stateDir, workspaceDir, debug, edge.NewChromium)
+func loadDeskIcon(instance, widthMetric, heightMetric uintptr) uintptr {
+	width, _, _ := procGetSystemMetrics.Call(widthMetric)
+	height, _, _ := procGetSystemMetrics.Call(heightMetric)
+	// Load each size separately. The shared cache can return the first size loaded.
+	icon, _, _ := procLoadImageW.Call(instance, deskIconID, imageIcon, width, height, 0)
+	return icon
 }
 
-func launchWebViewWindowWithController(sess server.SessionCredentials, stateDir, workspaceDir string, debug bool, newController func() *edge.Chromium) error {
+var desktopProfilePrefix = "desktop-state-" + groxydesk.Version + "-"
+
+func processExited(pid uint32) bool {
+	handle, err := windows.OpenProcess(windows.SYNCHRONIZE, false, pid)
+	if err != nil {
+		// Access denied is not evidence that the process has exited.
+		return errors.Is(err, windows.ERROR_INVALID_PARAMETER)
+	}
+	defer windows.CloseHandle(handle)
+	status, err := windows.WaitForSingleObject(handle, 0)
+	return err == nil && status == windows.WAIT_OBJECT_0
+}
+
+func prepareDesktopProfile(root string) (string, error) {
+	root, err := filepath.Abs(root)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return "", err
+	}
+	root, err = filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	unlock, err := security.LockState(ctx, root)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return "", err
+	}
+	for _, entry := range entries {
+		suffix, matches := strings.CutPrefix(entry.Name(), desktopProfilePrefix)
+		pid, parseErr := strconv.ParseUint(suffix, 10, 32)
+		if !matches || !entry.IsDir() || parseErr != nil || pid == 0 || strconv.FormatUint(pid, 10) != suffix {
+			continue
+		}
+		if processExited(uint32(pid)) {
+			path := filepath.Join(root, entry.Name())
+			if resolved, err := filepath.EvalSymlinks(path); err == nil && strings.EqualFold(resolved, path) {
+				_ = os.RemoveAll(path)
+			}
+		}
+	}
+	profile := filepath.Join(root, desktopProfilePrefix+strconv.Itoa(os.Getpid()))
+	if err := os.Mkdir(profile, 0o700); err != nil {
+		return "", fmt.Errorf("create isolated desktop profile: %w", err)
+	}
+	return profile, nil
+}
+
+func spawnDesktopWindow(args []string) error {
+	executable, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(executable, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		CreationFlags: windows.DETACHED_PROCESS | windows.CREATE_NEW_PROCESS_GROUP,
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	_ = cmd.Process.Release()
+	return nil
+}
+
+func launchWebViewWindow(sess server.SessionCredentials, profileDir, workspaceDir string, debug bool, newWindow func() error) error {
+	appID, err := windows.UTF16PtrFromString(deskicon.AppUserModelID(groxydesk.Version))
+	if err != nil {
+		return err
+	}
+	result, _, _ := procSetAppUserModelID.Call(uintptr(unsafe.Pointer(appID)))
+	runtime.KeepAlive(appID)
+	if int32(result) < 0 {
+		return fmt.Errorf("set DataGrab taskbar identity: HRESULT %#x", uint32(result))
+	}
+	return launchWebViewWindowWithController(sess, profileDir, workspaceDir, debug, edge.NewChromium, newWindow)
+}
+
+func launchWebViewWindowWithController(sess server.SessionCredentials, profileDir, workspaceDir string, debug bool, newController func() *edge.Chromium, newWindow func() error) error {
+	return launchDesktopPane(sess, profileDir, workspaceDir, debug, newController, newWindow, nil)
+}
+
+func launchDesktopPane(sess server.SessionCredentials, profileDir, workspaceDir string, debug bool, newController func() *edge.Chromium, newWindow func() error, detached *detachedPane) error {
 	files, err := workspace.NewManager(workspaceDir, "", "", nil)
 	if err != nil {
 		return err
@@ -101,21 +289,116 @@ func launchWebViewWindowWithController(sess server.SessionCredentials, stateDir,
 		_, _, _ = procCoUninitialize.Call()
 	}()
 
-	className, err := windows.UTF16PtrFromString("GroxyDeskWebView2Class")
+	class := "GroxyDeskWebView2Class"
+	if detached != nil {
+		class += "Spreadsheet" + strconv.FormatUint(uint64(detached.id), 10)
+	}
+	className, err := windows.UTF16PtrFromString(class)
 	if err != nil {
 		return err
 	}
-	title, err := windows.UTF16PtrFromString("Groxy Desk v1.5.0 — Native Vibe-Coding IDE")
+	titleText := "DataGrab " + groxydesk.Version
+	startURL := sess.URL + "/"
+	style, show, winWidth, winHeight := uintptr(workbenchStyle), uintptr(swShowMaximized), uintptr(1360), uintptr(860)
+	allowsNavigation := func(raw string) bool { return trustedWorkbenchSource(raw, sess.URL) }
+	if detached != nil {
+		titleText += " — " + detached.Table
+		startURL = detached.address(sess.URL)
+		allowsNavigation = func(raw string) bool { return raw == startURL }
+		style, show, winWidth, winHeight = wsCaption|wsThickFrame|wsSysMenu|wsMinimizeBox|wsMaximizeBox|wsClipChildren, swShowNormal, 1080, 740
+	}
+	title, err := windows.UTF16PtrFromString(titleText)
 	if err != nil {
 		return err
 	}
 
 	hInst, _, _ := procGetModuleHandleW.Call(0)
 	hCursor, _, _ := procLoadCursorW.Call(0, uintptr(idcArrow))
+	smallIcon := loadDeskIcon(hInst, smCXSmIcon, smCYSmIcon)
+	if smallIcon != 0 {
+		defer procDestroyIcon.Call(smallIcon)
+	}
+	largeIcon := loadDeskIcon(hInst, smCXIcon, smCYIcon)
+	if largeIcon != 0 {
+		defer procDestroyIcon.Call(largeIcon)
+	}
+	var windowIcons themedIcons
+	defer func() { windowIcons.destroy() }()
+	var windowAccent string
 
 	var chromium, research *edge.Chromium
 	var researchPane uintptr
 	var windowStateChanged func()
+	var spreadsheetClosed func(uintptr, uintptr)
+	var applyWindowAccent func(string)
+	var fullscreenPlacement *fullscreenState
+	const (
+		fullscreenNormal = iota
+		fullscreenWithTitlebar
+		fullscreenBorderless
+	)
+	fullscreenMode := fullscreenNormal
+	var fullscreenTransition bool
+	var windowBackground [3]byte
+	var hwnd uintptr
+	const dwmImmersiveDarkMode = 20
+	const dwmBorderColor = 34
+	const dwmCaptionColor = 35
+	const dwmColorNone = 0xfffffffe
+	setDWMAttribute := func(attribute uintptr, value uint32) {
+		procDwmSetWindowAttr.Call(hwnd, attribute, uintptr(unsafe.Pointer(&value)), unsafe.Sizeof(value))
+	}
+	colorRef := func(rgb [3]byte) uint32 { return uint32(rgb[0]) | uint32(rgb[1])<<8 | uint32(rgb[2])<<16 }
+	paintWindowFrame := func(rgb [3]byte) {
+		brightness := 299*uint32(rgb[0]) + 587*uint32(rgb[1]) + 114*uint32(rgb[2])
+		var dark uint32
+		if brightness < 128000 {
+			dark = 1
+		}
+		setDWMAttribute(dwmImmersiveDarkMode, dark)
+		setDWMAttribute(dwmCaptionColor, colorRef(rgb))
+		if fullscreenPlacement == nil {
+			setDWMAttribute(dwmBorderColor, colorRef(rgb))
+		}
+	}
+	setWindowBackground := func(background string) {
+		if !security.ValidThemeAccent(background) {
+			return
+		}
+		var rgb [3]byte
+		_, _ = hex.Decode(rgb[:], []byte(background[1:]))
+		if rgb == windowBackground {
+			return
+		}
+		if brush, _, _ := procCreateSolidBrush.Call(uintptr(colorRef(rgb))); brush != 0 {
+			const backgroundIndex = ^uintptr(9) // GCLP_HBRBACKGROUND (-10)
+			if prior, _, _ := procSetClassLongPtrW.Call(hwnd, backgroundIndex, brush); prior != 0 {
+				procDeleteObject.Call(prior)
+			} else {
+				procDeleteObject.Call(brush)
+			}
+		}
+		windowBackground = rgb
+		paintWindowFrame(rgb)
+		if chromium != nil {
+			chromium.SetBackgroundColour(rgb[0], rgb[1], rgb[2], 255)
+		}
+	}
+	startupAccent, defaultBackground := security.DefaultThemeColors()
+	if security.ValidThemeAccent(sess.ThemeAccent) {
+		startupAccent = sess.ThemeAccent
+	}
+	spreadsheetTheme := &spreadsheetIconTheme{accent: startupAccent, windows: make(map[uintptr]struct{})}
+	shownIcons := windowIconPair{small: smallIcon, large: largeIcon}
+	if icons, ok := createThemedIcons(startupAccent); ok {
+		windowIcons, windowAccent = icons, startupAccent
+		shownIcons = windowIconPair{icons.closest(smCXSmIcon), icons.closest(smCXIcon)}
+	}
+	background := sess.ThemeBackground
+	if !security.ValidThemeAccent(background) {
+		background = defaultBackground
+	}
+	_, _ = hex.Decode(windowBackground[:], []byte(background[1:]))
 	width := 45
 	zoom := 1.0
 	activeOrigin := ""
@@ -138,14 +421,18 @@ func launchWebViewWindowWithController(sess server.SessionCredentials, stateDir,
 			research.Resize()
 		}
 	}
-	wndProc := syscall.NewCallback(func(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
+	wndProc := func(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		switch msg {
 		case wmGetMinMaxInfo:
 			info := *(**windowMinMaxInfo)(unsafe.Pointer(&lParam))
-			setWorkbenchMaxBounds(hwnd, info)
-			return 0
+			if detached == nil {
+				if fullscreenPlacement == nil {
+					setWorkbenchMaxBounds(hwnd, info)
+				}
+				return 0
+			}
 		case wmSize:
-			if wParam != 1 { // SIZE_MINIMIZED
+			if wParam != 1 && !fullscreenTransition { // SIZE_MINIMIZED
 				resize(hwnd)
 			}
 			if windowStateChanged != nil {
@@ -153,7 +440,9 @@ func launchWebViewWindowWithController(sess server.SessionCredentials, stateDir,
 			}
 		case wmDPIChanged:
 			applyWindowDPIChange(hwnd, lParam)
-			resize(hwnd)
+			if !fullscreenTransition {
+				resize(hwnd)
+			}
 			return 0
 		case wmNCHitTest:
 			// The thick frame supplies DPI-aware edge and corner hit tests.
@@ -161,58 +450,135 @@ func launchWebViewWindowWithController(sess server.SessionCredentials, stateDir,
 			result, _, _ := procDefWindowProcW.Call(hwnd, uintptr(msg), wParam, lParam)
 			return result
 		case wmNCRButtonUp:
-			if wParam == htCaption {
+			if detached == nil && wParam == htCaption {
 				showWindowSystemMenu(hwnd, lParam)
 				return 0
 			}
+		case wmSpreadsheetClosed:
+			if spreadsheetClosed != nil {
+				spreadsheetClosed(wParam, lParam)
+			}
+			return 0
+		case wmSpreadsheetTheme:
+			if detached != nil && applyWindowAccent != nil {
+				detached.theme.Lock()
+				accent := detached.theme.accent
+				detached.theme.Unlock()
+				applyWindowAccent(accent)
+			}
+			return 0
 		case wmDestroy:
 			_, _, _ = procPostQuitMessage.Call(0)
 			return 0
 		}
 		ret, _, _ := procDefWindowProcW.Call(hwnd, uintptr(msg), wParam, lParam)
 		return ret
-	})
+	}
 
+	brush, _, brushErr := procCreateSolidBrush.Call(uintptr(colorRef(windowBackground)))
+	if brush == 0 {
+		return fmt.Errorf("create theme background brush: %w", brushErr)
+	}
 	wc := wndClassExW{
 		cbSize:        uint32(unsafe.Sizeof(wndClassExW{})),
 		style:         csHRedraw | csVRedraw,
-		lpfnWndProc:   wndProc,
+		lpfnWndProc:   desktopWndProc,
 		hInstance:     hInst,
+		hIcon:         largeIcon,
+		hIconSm:       smallIcon,
 		hCursor:       hCursor,
-		hbrBackground: 6, // COLOR_WINDOW + 1
+		hbrBackground: brush,
 		lpszClassName: className,
 	}
 	if atom, _, callErr := procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc))); atom == 0 {
-		if !errors.Is(callErr, windows.ERROR_CLASS_ALREADY_EXISTS) {
-			return callErr
-		}
+		procDeleteObject.Call(brush)
+		return callErr
+	} else {
+		defer func() {
+			procUnregisterClassW.Call(uintptr(unsafe.Pointer(className)), hInst)
+		}()
 	}
 
-	hwnd, _, callErr := procCreateWindowExW.Call(
+	var callErr error
+	thread := windows.GetCurrentThreadId()
+	windowStartupIcons.Store(thread, shownIcons)
+	hwnd, _, callErr = procCreateWindowExW.Call(
 		0,
 		uintptr(unsafe.Pointer(className)),
 		uintptr(unsafe.Pointer(title)),
-		workbenchStyle,
+		style,
 		cwUseDefault,
 		cwUseDefault,
-		1360,
-		860,
+		winWidth,
+		winHeight,
 		0,
 		0,
 		hInst,
 		0,
 	)
+	windowStartupIcons.Delete(thread)
 	if hwnd == 0 {
 		return callErr
 	}
+	windowHandlers.Store(hwnd, wndProc)
+	defer windowHandlers.Delete(hwnd)
+	if detached == nil {
+		folderPickerOwner.Store(hwnd)
+		defer folderPickerOwner.Store(0)
+	}
+	defer procDestroyWindow.Call(hwnd)
+	paintWindowFrame(windowBackground)
 
+	applyWindowAccent = func(accent string) {
+		if accent == windowAccent {
+			return
+		}
+		next, ok := createThemedIcons(accent)
+		if !ok {
+			return
+		}
+		shownIcons = windowIconPair{next.closest(smCXSmIcon), next.closest(smCXIcon)}
+		shownIcons.apply(hwnd)
+		windowIcons.destroy()
+		windowIcons, windowAccent = next, accent
+	}
+	if detached != nil {
+		detached.theme.Lock()
+		detached.theme.windows[hwnd] = struct{}{}
+		accent := detached.theme.accent
+		detached.theme.Unlock()
+		defer func() {
+			detached.theme.Lock()
+			delete(detached.theme.windows, hwnd)
+			detached.theme.Unlock()
+		}()
+		applyWindowAccent(accent)
+	}
 	openPane := func(parent uintptr, profile string, debug bool, args ...string) (*edge.Chromium, error) {
+		webViewProfileLock.Lock()
+		defer webViewProfileLock.Unlock()
 		pane := newController()
 		pane.Debug = debug
-		pane.DataPath = filepath.Join(stateDir, profile)
+		pane.DataPath = filepath.Join(profileDir, profile)
 		pane.AdditionalBrowserArgs = append(pane.AdditionalBrowserArgs, args...)
+		// An inherited WebView2 override could attach to another version's profile.
+		const userDataFolder = "WEBVIEW2_USER_DATA_FOLDER"
+		previous, hadOverride := os.LookupEnv(userDataFolder)
+		if err := os.Setenv(userDataFolder, pane.DataPath); err != nil {
+			return nil, fmt.Errorf("set isolated WebView2 user-data folder: %w", err)
+		}
+		defer func() {
+			if hadOverride {
+				_ = os.Setenv(userDataFolder, previous)
+			} else {
+				_ = os.Unsetenv(userDataFolder)
+			}
+		}()
 		var embedErr error
-		pane.SetErrorCallback(func(err error) { embedErr = err })
+		pane.SetErrorCallback(func(err error) {
+			embedErr = err
+			log.Printf("WebView2 initialization: %v", err)
+		})
 		if !pane.Embed(parent) || embedErr != nil {
 			if embedErr != nil {
 				return nil, embedErr
@@ -221,20 +587,52 @@ func launchWebViewWindowWithController(sess server.SessionCredentials, stateDir,
 		}
 		return pane, nil
 	}
-	chromium, err = openPane(hwnd, "webview2-profile", debug)
+	profile := "webview2-profile"
+	if detached != nil {
+		// WebView2 controllers on different UI threads require separate profiles.
+		profile = "webview2-spreadsheet-" + strconv.FormatUint(uint64(detached.id), 10)
+	}
+	chromium, err = openPane(hwnd, profile, debug)
 	if err != nil {
 		return err
 	}
-	releaseWorkbench, err := isolateBrowser(chromium,
-		func(raw string) bool { return trustedWorkbenchSource(raw, sess.URL) },
+	chromium.SetBackgroundColour(windowBackground[0], windowBackground[1], windowBackground[2], 255)
+	if detached != nil {
+		defer func() {
+			chromium.ShuttingDown()
+			controller := chromium.GetController()
+			const closeController = 24 // ICoreWebView2Controller vtable
+			vtable := *(**[26]uintptr)(unsafe.Pointer(controller))
+			_, _, _ = syscall.SyscallN(vtable[closeController], uintptr(unsafe.Pointer(controller)))
+			controller.Release()
+			env := unsafe.Pointer(chromium.Environment())
+			const release = 2 // IUnknown vtable
+			envVtable := *(**[3]uintptr)(env)
+			_, _, _ = syscall.SyscallN(envVtable[release], uintptr(env))
+		}()
+	}
+	releaseWorkbench, err := isolateBrowser(chromium, allowsNavigation,
 		func(raw string) bool { return trustedWorkbenchResource(raw, sess.URL) }, false, nil)
 	if err != nil {
 		return err
 	}
 	defer releaseWorkbench()
-	origins := parseBrowserOrigins(os.Getenv("GROXY_DESK_BROWSER_ORIGINS"), os.Getenv("GROXY_DESK_CMS_ORIGIN"))
+	settings, err := chromium.GetSettings()
+	if err != nil {
+		return err
+	}
+	if err := settings.PutAreBrowserAcceleratorKeysEnabled(false); err != nil {
+		settings.Release()
+		return fmt.Errorf("enable DataGrab menu shortcuts: %w", err)
+	}
+	err = settings.PutIsZoomControlEnabled(false)
+	settings.Release()
+	if err != nil {
+		return fmt.Errorf("use DataGrab workbench zoom controls: %w", err)
+	}
+	origins := parseBrowserOrigins(deskenv.Get("BROWSER_ORIGINS"), deskenv.Get("CMS_ORIGIN"))
 	var proxy *researchProxy
-	if len(origins) > 0 {
+	if detached == nil && len(origins) > 0 {
 		researchPane, err = childPane(hwnd, hInst)
 		if err != nil {
 			return err
@@ -287,23 +685,84 @@ func launchWebViewWindowWithController(sess server.SessionCredentials, stateDir,
 			_ = sender.PostWebMessageAsString(string(raw))
 		}
 	}
-	sendWindowState := func(sender *edge.ICoreWebView2) {
-		notify(sender, map[string]any{"type": "groxy-window-state", "maximized": windowMaximized(hwnd)})
+	openSpreadsheets := make(map[uintptr]spreadsheetWindow)
+	var nextSpreadsheet uintptr
+	spreadsheetClosed = func(id, result uintptr) {
+		spreadsheet, ok := openSpreadsheets[id]
+		if !ok {
+			return
+		}
+		delete(openSpreadsheets, id)
+		if result == 0 {
+			return
+		}
+		view, err := chromium.GetController().GetCoreWebView2()
+		if err != nil {
+			return
+		}
+		defer view.Release()
+		if source, err := view.GetSource(); err != nil || !allowsNavigation(source) {
+			return
+		}
+		if result == 1 {
+			if minimized, _, _ := procIsIconic.Call(hwnd); minimized != 0 {
+				procShowWindow.Call(hwnd, swRestore)
+			}
+			procSetForeground.Call(hwnd)
+			notify(view, map[string]any{"type": "groxy-table-redocked", "spreadsheet": spreadsheet})
+		} else {
+			notify(view, map[string]string{"type": "groxy-window-open-error", "message": "DataGrab could not open the detached spreadsheet."})
+		}
+	}
+	sendWindowState := func(sender *edge.ICoreWebView2, transition bool) {
+		var bottomInset float64
+		if fullscreenPlacement != nil && transition {
+			if bounds, ok := windowMonitorBounds(hwnd); ok {
+				if dpi, _, _ := procGetDpiForWindow.Call(hwnd); dpi != 0 {
+					bottomInset = float64(bounds.monitor.bottom-bounds.work.bottom) * 96 / float64(dpi)
+				}
+			}
+		}
+		notify(sender, map[string]any{"type": "groxy-window-state",
+			"maximized": windowMaximized(hwnd) || fullscreenPlacement != nil, "fullscreen": fullscreenPlacement != nil,
+			"fullscreenMode": fullscreenMode, "fullscreenTransition": transition, "fullscreenBottomInset": bottomInset})
 	}
 	lastMaximized := windowMaximized(hwnd)
 	windowStateChanged = func() {
 		maximized := windowMaximized(hwnd)
-		if maximized == lastMaximized {
+		if fullscreenTransition || maximized == lastMaximized {
 			return
 		}
 		lastMaximized = maximized
 		view, err := chromium.GetController().GetCoreWebView2()
 		if err == nil {
 			defer view.Release()
-			if source, err := view.GetSource(); err == nil && trustedWorkbenchSource(source, sess.URL) {
-				sendWindowState(view)
+			if source, err := view.GetSource(); err == nil && allowsNavigation(source) {
+				sendWindowState(view, false)
 			}
 		}
+	}
+	setWorkbenchFullscreen := func(sender *edge.ICoreWebView2, mode int) {
+		if mode == fullscreenMode {
+			return
+		}
+		resizeWindow := mode == fullscreenNormal || fullscreenMode == fullscreenNormal
+		fullscreenMode = mode
+		if !resizeWindow {
+			sendWindowState(sender, false)
+			return
+		}
+		fullscreenTransition = true
+		const dwmTransitionsDisabled = 3
+		setDWMAttribute(dwmTransitionsDisabled, 1)
+		setDWMAttribute(dwmBorderColor, dwmColorNone)
+		toggleFullscreen(hwnd, &fullscreenPlacement)
+		resize(hwnd)
+		paintWindowFrame(windowBackground)
+		setDWMAttribute(dwmTransitionsDisabled, 0)
+		fullscreenTransition = false
+		lastMaximized = windowMaximized(hwnd)
+		sendWindowState(sender, true)
 	}
 	sendBrowserStatus := func(sender *edge.ICoreWebView2, message string) {
 		notify(sender, map[string]any{"type": "groxy-browser-status", "origin": activeOrigin, "message": message, "width": width})
@@ -315,12 +774,6 @@ func launchWebViewWindowWithController(sess server.SessionCredentials, stateDir,
 		if proxy != nil {
 			proxy.setOrigin(origin)
 		}
-		windowTitle := title
-		if origin != "" {
-			windowTitle, _ = windows.UTF16PtrFromString("Groxy Desk - " + origin)
-		}
-		_, _, _ = procSetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(windowTitle)))
-		runtime.KeepAlive(windowTitle)
 		resize(hwnd)
 		sendBrowserStatus(sender, message)
 	}
@@ -333,21 +786,43 @@ func launchWebViewWindowWithController(sess server.SessionCredentials, stateDir,
 		}
 		source, err := args.GetSource()
 		current, currentErr := sender.GetSource()
-		if err != nil || currentErr != nil || !trustedWorkbenchSource(source, sess.URL) || !trustedWorkbenchSource(current, sess.URL) {
+		if err != nil || currentErr != nil || !allowsNavigation(source) || !allowsNavigation(current) {
 			return
 		}
 		cmd, ok := decodePaneCommand(raw)
 		if !ok {
 			return
 		}
+		if cmd.Type == "open_google_export" {
+			url := windows.StringToUTF16Ptr(cmd.URL)
+			if err := windows.ShellExecute(windows.Handle(hwnd), nil, url, nil, nil, swShowNormal); err != nil {
+				notify(sender, map[string]string{"type": "groxy-google-export-error", "message": "The table was copied. Windows could not open the default browser."})
+			}
+			return
+		}
+		if detached != nil {
+			switch cmd.Type {
+			case "groxy-desk-ready":
+				notify(sender, map[string]any{"type": "groxy-desk-session", "url": sess.URL, "bearer_token": sess.BearerToken,
+					"csrf_token": sess.CSRFToken, "spreadsheet": detached.spreadsheetWindow})
+			case "win_redock_table":
+				detached.redock = true
+				postWindowCommand(hwnd, scClose)
+			}
+			return
+		}
 		switch cmd.Type {
 		case "groxy-desk-ready":
 			notify(sender, map[string]string{"type": "groxy-desk-session", "url": sess.URL, "bearer_token": sess.BearerToken, "csrf_token": sess.CSRFToken})
-			sendWindowState(sender)
+			sendWindowState(sender, false)
 			sendBrowserStatus(sender, "")
 		case "win_minimize":
 			postWindowCommand(hwnd, scMinimize)
 		case "win_toggle_maximize":
+			if fullscreenMode != fullscreenNormal {
+				setWorkbenchFullscreen(sender, fullscreenNormal)
+				return
+			}
 			command := uintptr(scMaximize)
 			if windowMaximized(hwnd) {
 				command = scRestore
@@ -355,6 +830,78 @@ func launchWebViewWindowWithController(sess server.SessionCredentials, stateDir,
 			postWindowCommand(hwnd, command)
 		case "win_close":
 			postWindowCommand(hwnd, scClose)
+		case "win_new_window":
+			if err := newWindow(); err != nil {
+				notify(sender, map[string]string{"type": "groxy-window-open-error", "message": "DataGrab could not open a new window."})
+			}
+		case "win_theme_accent":
+			previousAccent := windowAccent
+			applyWindowAccent(cmd.Accent)
+			if windowAccent != previousAccent {
+				spreadsheetTheme.update(windowAccent)
+			}
+			setWindowBackground(cmd.Background)
+		case "win_undock_table":
+			nextSpreadsheet++
+			id := nextSpreadsheet
+			openSpreadsheets[id] = *cmd.Spreadsheet
+			paneSession := sess
+			paneSession.ThemeAccent = windowAccent
+			paneSession.ThemeBackground = fmt.Sprintf("#%02x%02x%02x", windowBackground[0], windowBackground[1], windowBackground[2])
+			go func() {
+				pane := detachedPane{spreadsheetWindow: *cmd.Spreadsheet, id: id, theme: spreadsheetTheme}
+				var result uintptr
+				if err := launchDesktopPane(paneSession, profileDir, workspaceDir, debug, edge.NewChromium, nil, &pane); err != nil {
+					result = 2
+				} else if pane.redock {
+					result = 1
+				}
+				procPostMessageW.Call(hwnd, wmSpreadsheetClosed, id, result)
+			}()
+		case "win_toggle_fullscreen":
+			nextMode := fullscreenMode + 1
+			if nextMode > fullscreenBorderless {
+				nextMode = fullscreenNormal
+			}
+			setWorkbenchFullscreen(sender, nextMode)
+		case "win_exit_fullscreen":
+			setWorkbenchFullscreen(sender, fullscreenNormal)
+		case "win_dev_tools":
+			_ = sender.OpenDevToolsWindow()
+		case "win_zoom_in", "win_zoom_out", "win_zoom_reset":
+			controller := chromium.GetController()
+			factor, err := controller.GetZoomFactor()
+			if err != nil {
+				return
+			}
+			switch cmd.Type {
+			case "win_zoom_in":
+				factor = math.Min(2, factor+0.1)
+			case "win_zoom_out":
+				factor = math.Max(0.5, factor-0.1)
+			case "win_zoom_reset":
+				factor = 1
+			}
+			_ = controller.PutZoomFactor(factor)
+		case "groxy-help-documentation", "groxy-help-changelog":
+			changelog := cmd.Type == "groxy-help-changelog"
+			title := "Documentation"
+			if changelog {
+				title = "Changelog / Release Notes"
+			}
+			notify(sender, map[string]string{"type": "groxy-menu-text", "title": title, "text": groxydesk.HelpText(changelog)})
+		case "groxy-browser-inspect":
+			address := "No allowlisted page is open."
+			if research != nil && activeOrigin != "" {
+				view, err := research.GetController().GetCoreWebView2()
+				if err == nil {
+					defer view.Release()
+					if page, err := view.GetSource(); err == nil && origins.match(page) == activeOrigin {
+						address = page
+					}
+				}
+			}
+			notify(sender, map[string]string{"type": "groxy-menu-text", "title": "Inspect Active URL", "text": address})
 		case "groxy-browser-open":
 			origin := origins.match(cmd.URL)
 			if origin == "" || research == nil {
@@ -394,7 +941,7 @@ func launchWebViewWindowWithController(sess server.SessionCredentials, stateDir,
 				file, readErr := files.ReadFile(brandDNAPath)
 				organization, parseErr := brandOrganization(file.Content)
 				if readErr != nil || parseErr != nil {
-					notify(sender, map[string]string{"type": "groxy-browser-brand", "message": "Set a business name in the Groxy AI Brand DNA wizard before using prefill."})
+					notify(sender, map[string]string{"type": "groxy-browser-brand", "message": "Set a business name in the Grex AI Brand DNA wizard before using prefill."})
 					return
 				}
 				brandPreview.page, brandPreview.organization = page, organization
@@ -447,11 +994,16 @@ func launchWebViewWindowWithController(sess server.SessionCredentials, stateDir,
 		}
 	}
 
-	_, _, _ = procShowWindow.Call(hwnd, swShowDefault)
+	_, _, _ = procShowWindow.Call(hwnd, show)
+	if detached == nil && !windowMaximized(hwnd) {
+		// A shortcut's startup settings can override the first ShowWindow call.
+		_, _, _ = procShowWindow.Call(hwnd, swShowMaximized)
+	}
+	shownIcons.apply(hwnd)
 	_, _, _ = procUpdateWindow.Call(hwnd)
 	_ = chromium.Show()
 	resize(hwnd)
-	chromium.Navigate(sess.URL + "/")
+	chromium.Navigate(startURL)
 
 	var m winMsg
 	for {

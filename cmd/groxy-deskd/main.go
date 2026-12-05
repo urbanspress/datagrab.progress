@@ -1,6 +1,8 @@
 package main
 
 import (
+	"groxy-desk/internal/deskenv"
+
 	"context"
 	"encoding/json"
 	"flag"
@@ -89,8 +91,8 @@ func runDaemon(opts daemonOpts) error {
 		GrabBin:       opts.grabBin,
 		GrabmanBin:    opts.grabmanBin,
 		OllamaURL:     opts.ollamaURL,
-		BearerToken:   strings.TrimSpace(os.Getenv("GROXY_DESK_BEARER_TOKEN")),
-		CSRFToken:     strings.TrimSpace(os.Getenv("GROXY_DESK_CSRF_TOKEN")),
+		BearerToken:   strings.TrimSpace(deskenv.Get("BEARER_TOKEN")),
+		CSRFToken:     strings.TrimSpace(deskenv.Get("CSRF_TOKEN")),
 		ViewsFS:       viewsFS,
 		PublicFS:      publicFS,
 	})

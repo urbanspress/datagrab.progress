@@ -129,7 +129,18 @@ func (m *Manager) PlanMutation(ctx context.Context, req MutatePlanRequest) (map[
 	if normalizeEngine(req.Target.Engine) != "sqlite" {
 		return m.planNetworkCell(ctx, req, operation)
 	}
-	path, key, err := m.sqliteTarget(req.Target)
+	var check func(*sql.Conn) error
+	if req.Edit != nil {
+		check = func(c *sql.Conn) error {
+			_, _, err := prepareCell(ctx, c, *req.Edit)
+			return err
+		}
+	}
+	return m.planSQLiteWrite(ctx, req.Target, operation, len(stmts), check)
+}
+
+func (m *Manager) planSQLiteWrite(ctx context.Context, target TargetSpec, operation string, count int, check func(*sql.Conn) error) (map[string]any, error) {
+	path, key, err := m.sqliteTarget(target)
 	if err != nil {
 		return nil, err
 	}
@@ -148,8 +159,8 @@ func (m *Manager) PlanMutation(ctx context.Context, req MutatePlanRequest) (map[
 	if _, err := conn.ExecContext(ctx, "BEGIN"); err != nil {
 		return nil, err
 	}
-	if req.Edit != nil {
-		if _, _, err := prepareCell(ctx, conn, *req.Edit); err != nil {
+	if check != nil {
+		if err := check(conn); err != nil {
 			return nil, err
 		}
 	}
@@ -185,9 +196,9 @@ func (m *Manager) PlanMutation(ctx context.Context, req MutatePlanRequest) (map[
 		return nil, err
 	}
 	return map[string]any{
-		"ok": true, "engine": "sqlite", "target_label": req.Target.SQLitePath, "target_key": key,
-		"statement_count": strconv.Itoa(len(stmts)), "snapshot": snapshot, "approval_token": approval.Token,
-		"plain_summary": fmt.Sprintf("Verified recovery of SQLite data and schema before %d statement(s) on %s.", len(stmts), req.Target.SQLitePath),
+		"ok": true, "engine": "sqlite", "target_label": target.SQLitePath, "target_key": key,
+		"statement_count": strconv.Itoa(count), "snapshot": snapshot, "approval_token": approval.Token,
+		"plain_summary": fmt.Sprintf("Verified recovery of SQLite data and schema before %d statement(s) on %s.", count, target.SQLitePath),
 	}, nil
 }
 
@@ -384,11 +395,28 @@ func (m *Manager) ApplyMutation(ctx context.Context, req MutateApplyRequest) (ma
 	if normalizeEngine(req.Target.Engine) != "sqlite" {
 		return m.applyNetworkCell(ctx, req, operation)
 	}
-	path, key, err := m.sqliteTarget(req.Target)
+	return m.applySQLiteWrite(ctx, req.Target, operation, req.ApprovalToken, bindDBStatements(stmts), req.Edit, nil)
+}
+
+type dbStatement struct {
+	sql  string
+	args []any
+}
+
+func bindDBStatements(statements []string) []dbStatement {
+	bound := make([]dbStatement, len(statements))
+	for i, statement := range statements {
+		bound[i].sql = statement
+	}
+	return bound
+}
+
+func (m *Manager) applySQLiteWrite(ctx context.Context, target TargetSpec, operation, token string, stmts []dbStatement, edit *CellEdit, check func(*sql.Conn) error) (map[string]any, error) {
+	path, key, err := m.sqliteTarget(target)
 	if err != nil {
 		return nil, err
 	}
-	approval, err := m.approvals.ConsumeToken(req.ApprovalToken, groxybridge.ActionDBMutate, mutationBinding(key, operation))
+	approval, err := m.approvals.ConsumeToken(token, groxybridge.ActionDBMutate, mutationBinding(key, operation))
 	if err != nil {
 		return nil, err
 	}
@@ -405,19 +433,23 @@ func (m *Manager) ApplyMutation(ctx context.Context, req MutateApplyRequest) (ma
 		if sqliteImageDigest(before) != sqliteImageDigest(image) {
 			return security.NewError(security.CodeDeskE409, 409, "SQLite baseline changed after approval; review a fresh plan", nil)
 		}
-		var args []any
-		if req.Edit != nil {
-			query, values, err := prepareCell(ctx, conn, *req.Edit)
+		if check != nil {
+			if err := check(conn); err != nil {
+				return err
+			}
+		}
+		if edit != nil {
+			query, values, err := prepareCell(ctx, conn, *edit)
 			if err != nil {
 				return err
 			}
-			stmts[0], args = query, values
+			stmts[0] = dbStatement{sql: query, args: values}
 		}
 		if err := sqliteUserSQL(conn, true); err != nil {
 			return err
 		}
 		for _, st := range stmts {
-			res, err := conn.ExecContext(ctx, st, args...)
+			res, err := conn.ExecContext(ctx, st.sql, st.args...)
 			if err != nil {
 				_ = sqliteUserSQL(conn, false)
 				return security.NewError(security.CodeDeskE101, 422, "SQLite transaction rejected the approved SQL", err)
@@ -429,7 +461,7 @@ func (m *Manager) ApplyMutation(ctx context.Context, req MutateApplyRequest) (ma
 		if err := sqliteUserSQL(conn, false); err != nil {
 			return err
 		}
-		if req.Edit != nil && affected != 1 {
+		if edit != nil && affected != 1 {
 			return security.NewError(security.CodeDeskE409, 409, "inline edit did not resolve to one row", nil)
 		}
 		after, err := sqliteImage(ctx, conn)

@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
+  <defs>
+    <mask id="badge-cutout" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+      <rect x="0" y="0" width="512" height="512" fill="#ffffff"/>
+      <circle cx="414" cy="296" r="123" fill="#000000"/>
+    </mask>
+  </defs>
+  <g mask="url(#badge-cutout)">
+    <!-- Rounded outer table frame -->
+    <rect x="12" y="130" width="446" height="214" rx="34" ry="34" stroke="#000000" stroke-width="24"/>
+    <!-- Spreadsheet grid lines (3 columns x 3 rows) -->
+    <line x1="165" y1="142" x2="165" y2="332" stroke="#000000" stroke-width="16"/>
+    <line x1="305" y1="142" x2="305" y2="332" stroke="#000000" stroke-width="16"/>
+    <line x1="24" y1="205" x2="446" y2="205" stroke="#000000" stroke-width="16"/>
+    <line x1="24" y1="269" x2="446" y2="269" stroke="#000000" stroke-width="16"/>
+  </g>
+  <!-- Add (+) circular badge -->
+  <path fill="#000000" fill-rule="evenodd" d="M 316,296 A 98,98 0 1,0 512,296 A 98,98 0 1,0 316,296 Z M 401,247 H 427 V 283 H 463 V 309 H 427 V 345 H 401 V 309 H 365 V 283 H 401 Z"/>
+</svg>

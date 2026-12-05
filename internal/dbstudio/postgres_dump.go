@@ -11,6 +11,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"runtime"
+	"strconv"
 	"strings"
 
 	"groxy-desk/internal/deskexec"
@@ -25,14 +28,7 @@ import (
 // impossible once ALLOW_CONNECTIONS is false. Give this one child access to
 // the already reserved backend. The password is generated per invocation;
 // neither the database password nor its cancellation key leaves Desk.
-func dumpReservedPostgres(ctx context.Context, conn *sql.Conn, database string, clean bool) ([]byte, error) {
-	path, err := exec.LookPath("pg_dump")
-	if err != nil {
-		return nil, writeFenceUnavailable("Install the PostgreSQL 18 client tools to use full logical recovery.", err)
-	}
-	if !filepath.IsAbs(path) {
-		return nil, writeFenceUnavailable("The PostgreSQL client directory must have an absolute path.", nil)
-	}
+func dumpReservedPostgres(ctx context.Context, conn *sql.Conn, path, database string, clean bool) ([]byte, error) {
 	token, err := security.RandomTokenHex(32)
 	if err != nil {
 		return nil, err
@@ -111,6 +107,57 @@ func dumpReservedPostgres(ctx context.Context, conn *sql.Conn, database string, 
 		return nil, errors.New("incomplete PostgreSQL logical dump")
 	}
 	return bytes.TrimSpace(body), nil
+}
+
+var pgDumpVersion = regexp.MustCompile(`^pg_dump \(PostgreSQL\) ([0-9]+)(?:\.|\s|$)`)
+
+func compatiblePostgresDump(ctx context.Context, conn *sql.Conn) (string, error) {
+	var version int
+	if err := conn.QueryRowContext(ctx, "SELECT pg_catalog.current_setting('server_version_num')::integer").Scan(&version); err != nil {
+		return "", err
+	}
+	path, _ := exec.LookPath("pg_dump")
+	candidates := []string{path}
+	if runtime.GOOS == "windows" {
+		for _, major := range []string{"18", "17", "16", "15"} {
+			for _, root := range []string{os.Getenv("ProgramW6432"), os.Getenv("ProgramFiles"), os.Getenv("ProgramFiles(x86)")} {
+				if filepath.IsAbs(root) {
+					candidates = append(candidates, filepath.Join(root, "PostgreSQL", major, "bin", "pg_dump.exe"))
+				}
+			}
+		}
+	}
+	for _, candidate := range candidates {
+		if !filepath.IsAbs(candidate) {
+			continue
+		}
+		info, err := os.Stat(candidate)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		probe := func(arg string) ([]byte, error) {
+			cmd := deskexec.CommandContext(ctx, candidate, arg)
+			cmd.Dir = filepath.Dir(candidate)
+			var output limitedDump
+			cmd.Stdout = &output
+			err := cmd.Run()
+			return output.buf.Bytes(), err
+		}
+		out, err := probe("--version")
+		match := pgDumpVersion.FindSubmatch(out)
+		if err != nil || len(match) != 2 {
+			continue
+		}
+		major, _ := strconv.Atoi(string(match[1]))
+		if major < version/10000 {
+			continue
+		}
+		help, err := probe("--help")
+		if err == nil && bytes.Contains(help, []byte("--restrict-key")) {
+			return candidate, nil
+		}
+	}
+	return "", ctx.Err()
 }
 
 type limitedDump struct{ buf bytes.Buffer }

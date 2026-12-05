@@ -15,18 +15,34 @@ import (
 // session settings during startup. A savepoint restores the caller's settings
 // before the next query, including the search path and relation restrictions.
 func postgresLogicalImage(ctx context.Context, conn *sql.Conn, database string, clean bool) ([]byte, error) {
+	return postgresLogicalImageFor(ctx, conn, database, clean, nil)
+}
+
+func postgresLogicalImageFor(ctx context.Context, conn *sql.Conn, database string, clean bool, saved []byte) ([]byte, error) {
 	if _, err := conn.ExecContext(ctx, "SAVEPOINT desk_dump_settings"); err != nil {
 		return nil, err
 	}
-	img, err := dumpReservedPostgres(ctx, conn, database, clean)
+	var path string
+	var err error
+	if !bytes.HasPrefix(saved, []byte(postgresGoHeader)) {
+		path, err = compatiblePostgresDump(ctx, conn)
+	}
 	if err != nil {
 		return nil, err
+	}
+	var img []byte
+	if path != "" {
+		img, err = dumpReservedPostgres(ctx, conn, path, database, clean)
+	} else if saved == nil || bytes.HasPrefix(saved, []byte(postgresGoHeader)) {
+		img, err = capturePostgresGo(ctx, conn, clean)
+	} else {
+		err = writeFenceUnavailable("This saved snapshot requires a compatible pg_dump client for recovery.", nil)
 	}
 	if _, err := conn.ExecContext(ctx, "ROLLBACK TO SAVEPOINT desk_dump_settings"); err != nil {
 		return nil, err
 	}
-	_, err = conn.ExecContext(ctx, "RELEASE SAVEPOINT desk_dump_settings")
-	return img, err
+	_, releaseErr := conn.ExecContext(ctx, "RELEASE SAVEPOINT desk_dump_settings")
+	return img, errors.Join(err, releaseErr)
 }
 
 // pg_dump --clean emits the current objects' dependency-ordered teardown
@@ -61,20 +77,23 @@ func execPostgresDump(ctx context.Context, conn *sql.Conn, script []byte) error 
 }
 
 func replayPostgresImage(ctx context.Context, conn *sql.Conn, database, baseline string, saved []byte) error {
-	current, err := postgresLogicalImage(ctx, conn, database, false)
+	current, err := postgresLogicalImageFor(ctx, conn, database, false, saved)
 	if err != nil {
 		return err
 	}
 	if security.SHA256Hex(current) != baseline {
 		return changedNetworkTarget()
 	}
-	clean, err := postgresLogicalImage(ctx, conn, database, true)
+	clean, err := postgresLogicalImageFor(ctx, conn, database, true, saved)
 	if err != nil {
 		return err
 	}
-	drop, err := postgresTeardown(current, clean)
-	if err != nil {
-		return err
+	drop := clean
+	if !bytes.HasPrefix(saved, []byte(postgresGoHeader)) {
+		drop, err = postgresTeardown(current, clean)
+		if err != nil {
+			return err
+		}
 	}
 	if err := execPostgresDump(ctx, conn, drop); err != nil {
 		return err
@@ -82,7 +101,7 @@ func replayPostgresImage(ctx context.Context, conn *sql.Conn, database, baseline
 	if err := execPostgresDump(ctx, conn, saved); err != nil {
 		return err
 	}
-	actual, err := postgresLogicalImage(ctx, conn, database, false)
+	actual, err := postgresLogicalImageFor(ctx, conn, database, false, saved)
 	if err != nil {
 		return err
 	}

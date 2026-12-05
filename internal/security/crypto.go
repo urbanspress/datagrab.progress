@@ -21,10 +21,10 @@ import (
 
 const masterKeyFileName = "desk-master.key"
 
-// ResolveMasterKey resolves a 32-byte AES-256 master key from GROXY_DESK_MASTER_KEY
+// ResolveMasterKey resolves a 32-byte AES-256 master key from GREX_DESK_MASTER_KEY or its legacy name
 // (falling back to GRAB_MASTER_KEY), or creates/loads a 0600 key outside the workspace.
 func ResolveMasterKey(stateDir string) ([]byte, error) {
-	for _, envName := range []string{"GROXY_DESK_MASTER_KEY", "GRAB_MASTER_KEY"} {
+	for _, envName := range []string{"GREX_DESK_MASTER_KEY", "GROXY_DESK_MASTER_KEY", "GRAB_MASTER_KEY"} {
 		if raw := strings.TrimSpace(os.Getenv(envName)); raw != "" {
 			return deriveAES256Key(raw), nil
 		}
@@ -44,13 +44,15 @@ func ResolveMasterKey(stateDir string) ([]byte, error) {
 		if trimmed := strings.TrimSpace(string(rawBytes)); trimmed != "" {
 			return deriveAES256Key(trimmed), nil
 		}
+	} else if !os.IsNotExist(err) {
+		return nil, NewError(CodeDeskE101, 500, "failed to read AES-256 master key", err)
 	}
 	var rnd [32]byte
 	if _, err := io.ReadFull(rand.Reader, rnd[:]); err != nil {
 		return nil, NewError(CodeDeskE101, 500, "failed to generate AES-256 master key", err)
 	}
 	encoded := hex.EncodeToString(rnd[:])
-	if err := os.WriteFile(keyPath, []byte(encoded+"\n"), 0o600); err != nil {
+	if err := WriteFileAtomic(keyPath, []byte(encoded+"\n"), 0o600); err != nil {
 		return nil, NewError(CodeDeskE101, 500, "failed to persist AES-256 master key", err)
 	}
 	out := make([]byte, 32)

@@ -67,6 +67,10 @@ func (m *Manager) withMariaDBImage(ctx context.Context, target TargetSpec, scope
 }
 
 func (m *Manager) planMariaDBSQL(ctx context.Context, target TargetSpec, operation string, statements []string) (map[string]any, error) {
+	return m.planMariaDBWrite(ctx, target, operation, len(statements), nil)
+}
+
+func (m *Manager) planMariaDBWrite(ctx context.Context, target TargetSpec, operation string, count int, check func(*sql.Conn) error) (map[string]any, error) {
 	scope, err := m.mariadbFullScope(ctx, target, false)
 	if err != nil {
 		return nil, err
@@ -77,6 +81,11 @@ func (m *Manager) planMariaDBSQL(ctx context.Context, target TargetSpec, operati
 	err = m.withMariaDBReader(ctx, target, scope, func(conn *sql.Conn) error {
 		if _, err := mariadbAdmission(ctx, conn, scope); err != nil {
 			return err
+		}
+		if check != nil {
+			if err := check(conn); err != nil {
+				return err
+			}
 		}
 		var err error
 		if image, err = mariaLogicalImage(ctx, conn, scope); err != nil {
@@ -100,7 +109,7 @@ func (m *Manager) planMariaDBSQL(ctx context.Context, target TargetSpec, operati
 		return nil, err
 	}
 	return map[string]any{"ok": true, "engine": scope.engine, "target_key": scope.key, "target_label": scope.label,
-		"snapshot": record, "approval_token": token.Token, "statement_count": strconv.Itoa(len(statements)),
+		"snapshot": record, "approval_token": token.Token, "statement_count": strconv.Itoa(count),
 		"plain_summary": scope.restoreSummary("Apply the reviewed SQL after verifying full logical recovery on " + scope.label + ".")}, nil
 }
 
@@ -113,6 +122,10 @@ func mariaDML(statement string) bool {
 }
 
 func (m *Manager) applyMariaDBSQL(ctx context.Context, target TargetSpec, operation, approval string, statements []string) (map[string]any, error) {
+	return m.applyMariaDBWrite(ctx, target, operation, approval, bindDBStatements(statements), nil)
+}
+
+func (m *Manager) applyMariaDBWrite(ctx context.Context, target TargetSpec, operation, approval string, statements []dbStatement, check func(*sql.Conn) error) (map[string]any, error) {
 	scope, err := m.mariadbFullScope(ctx, target, true)
 	if err != nil {
 		return nil, err
@@ -140,12 +153,17 @@ func (m *Manager) applyMariaDBSQL(ctx context.Context, target TargetSpec, operat
 		if err := replayMariaImage(ctx, conn, scope, savedDigest, saved, true); err != nil {
 			return err
 		}
+		if check != nil {
+			if err := check(conn); err != nil {
+				return err
+			}
+		}
 		if err := mariaSessionSettings(ctx, conn, mariaUserMode); err != nil {
 			return mariaReplayFailure{err}
 		}
 		transactional := true
 		for _, statement := range statements {
-			transactional = transactional && mariaDML(statement)
+			transactional = transactional && mariaDML(statement.sql)
 		}
 		var tx *sql.Tx
 		if transactional {
@@ -157,9 +175,9 @@ func (m *Manager) applyMariaDBSQL(ctx context.Context, target TargetSpec, operat
 		for _, statement := range statements {
 			var result sql.Result
 			if tx != nil {
-				result, operationErr = tx.ExecContext(ctx, statement)
+				result, operationErr = tx.ExecContext(ctx, statement.sql, statement.args...)
 			} else {
-				result, operationErr = conn.ExecContext(ctx, statement)
+				result, operationErr = conn.ExecContext(ctx, statement.sql, statement.args...)
 			}
 			if operationErr != nil {
 				break

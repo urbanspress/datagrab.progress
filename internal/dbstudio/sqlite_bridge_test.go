@@ -157,6 +157,13 @@ func TestRemoteSQLiteWithFrozenGashboard(t *testing.T) {
 	if rows := result["rows"].([]map[string]any); len(rows) != 1 || rows[0]["id"] != "9007199254740993" || rows[0]["price"] != "0.00" || rows[0]["note"] != nil {
 		t.Fatalf("unexpected frozen bridge rows: %#v", result)
 	}
+	preview, err := m.BrowseRows(ctx, RowsRequest{Target: target, Table: "books", Page: "1", Limit: "100", Preview: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, counted := preview["total_rows"]; counted || fmt.Sprint(preview["rows"]) != fmt.Sprint(result["rows"]) {
+		t.Fatalf("unexpected frozen bridge preview: %#v", preview)
+	}
 	target.BridgeBearer = "incorrect"
 	if _, err := m.GetSchema(ctx, target); security.ErrorStatus(err, 0) != http.StatusBadGateway {
 		t.Fatalf("a mismatched bridge bearer returned %v", err)

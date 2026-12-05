@@ -12,7 +12,7 @@ const PILLAR_KEYS = [
 ];
 
 export function createScorecardPanelNode(store, actions, doc = globalThis.document) {
-  const auditFeedback = signal("Click Run 22-Rule Audit or Let Groxy Boost This to evaluate.");
+  const auditFeedback = signal("Click Run 22-Rule Audit or Let Grex AI Boost This to evaluate.");
   const boostStatus = signal("Ready to compute side-by-side semantic & WCAG AA diffs.");
 
   async function runAudit() {
@@ -88,7 +88,7 @@ export function createScorecardPanelNode(store, actions, doc = globalThis.docume
     children: [
       {
         type: "Heading",
-        props: { level: 3, text: "22-Rule Deterministic Scorecard & Let Groxy Boost This" },
+        props: { level: 3, text: "22-Rule Deterministic Scorecard & Let Grex AI Boost This" },
       },
       {
         type: "Stack",
@@ -112,7 +112,7 @@ export function createScorecardPanelNode(store, actions, doc = globalThis.docume
             className: "desk-btn-primary",
             props: {
               type: "button",
-              text: "Let Groxy Boost This",
+              text: "Let Grex AI Boost This",
               onClick: () => runBoostProposal().catch((e) => boostStatus.set(e.message)),
             },
           },

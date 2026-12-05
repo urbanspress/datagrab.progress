@@ -20,7 +20,7 @@ type PalettePair struct {
 	Muted     string `json:"muted"`
 }
 
-// StylePack defines one of the 8 frozen Grex Theme Builder / Groxy AI packs.
+// StylePack defines one of the 8 frozen Grex Theme Builder / Grex AI packs.
 type StylePack struct {
 	ID          string      `json:"id"`
 	Label       string      `json:"label"`

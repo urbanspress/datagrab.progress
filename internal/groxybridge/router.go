@@ -16,10 +16,10 @@ import (
 )
 
 const (
-	// AgentID is the sole permanent assistant identity exposed by Groxy Desk.
+	// AgentID is the sole permanent assistant identity exposed by DataGrab.
 	AgentID = "groxy-ai"
 	// AgentDisplayName is the plain-English assistant identity displayed in the IDE.
-	AgentDisplayName = "Groxy AI"
+	AgentDisplayName = "Grex AI"
 
 	// ReasoningFast executes deterministic daily tasks immediately.
 	ReasoningFast = "fast"
@@ -27,7 +27,7 @@ const (
 	ReasoningDeep = "deep"
 )
 
-// RuleFinding represents one check in the deterministic 22-rule Groxy AI scorecard.
+// RuleFinding represents one check in the deterministic 22-rule Grex AI scorecard.
 type RuleFinding struct {
 	RuleID   string `json:"rule_id"`
 	Pillar   string `json:"pillar"`
@@ -36,7 +36,7 @@ type RuleFinding struct {
 	Message  string `json:"message"`
 }
 
-// AuditReport summarizes the 22-rule Groxy AI deterministic audit across SEO, Accessibility, DOM, and Links.
+// AuditReport summarizes the 22-rule Grex AI deterministic audit across SEO, Accessibility, DOM, and Links.
 type AuditReport struct {
 	TargetPath  string        `json:"target_path"`
 	Score       string        `json:"score"`
@@ -72,7 +72,7 @@ type AskRequest struct {
 	ProposedContent string `json:"proposed_content,omitempty"`
 }
 
-// AskResponse is returned by POST /api/groxy/ask with Unified Groxy AI identity.
+// AskResponse is returned by POST /api/groxy/ask with Unified Grex AI identity.
 type AskResponse struct {
 	Agent                 string                      `json:"agent"`
 	AgentName             string                      `json:"agent_name"`
@@ -95,7 +95,7 @@ type AskResponse struct {
 	Workers               []supervisor.WorkerSnapshot `json:"workers,omitempty"`
 }
 
-// Bridge powers the unified Groxy AI Adaptive Reasoning Router and safety bridge.
+// Bridge powers the unified Grex AI Adaptive Reasoning Router and safety bridge.
 type Bridge struct {
 	workspaceMgr   *workspace.Manager
 	supervisorMgr  *supervisor.Manager
@@ -105,7 +105,7 @@ type Bridge struct {
 	httpClient     *http.Client
 }
 
-// NewBridge constructs a Groxy AI host bridge backed by workspace, supervisor, and approval managers.
+// NewBridge constructs a Grex AI host bridge backed by workspace, supervisor, and approval managers.
 func NewBridge(ws *workspace.Manager, sup *supervisor.Manager, approvals *ApprovalManager, redactor *security.SecretRedactor, ollamaEndpoint string) (*Bridge, error) {
 	if ws == nil {
 		return nil, security.NewError(security.CodeDeskE101, 500, "workspace manager is required", nil)
@@ -213,7 +213,7 @@ func classifyFastAction(lower string) string {
 	}
 }
 
-// Ask routes an incoming IDE co-pilot prompt through Unified Groxy AI's Adaptive Reasoning Router.
+// Ask routes an incoming IDE co-pilot prompt through Unified Grex AI's Adaptive Reasoning Router.
 func (b *Bridge) Ask(ctx context.Context, req AskRequest) (AskResponse, error) {
 	prompt := strings.TrimSpace(req.Prompt)
 	if prompt == "" {
@@ -254,15 +254,15 @@ func (b *Bridge) Ask(ctx context.Context, req AskRequest) (AskResponse, error) {
 func (b *Bridge) checkOllamaReachable(ctx context.Context) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, b.ollamaEndpoint+"/api/tags", nil)
 	if err != nil {
-		return security.NewError(security.CodeDeskE503, 503, "local Groxy AI engine request invalid", err)
+		return security.NewError(security.CodeDeskE503, 503, "local Grex AI engine request invalid", err)
 	}
 	resp, err := b.httpClient.Do(req)
 	if err != nil {
-		return security.NewError(security.CodeDeskE503, 503, "local Groxy AI Ollama endpoint is unreachable", err)
+		return security.NewError(security.CodeDeskE503, 503, "local Grex AI Ollama endpoint is unreachable", err)
 	}
 	_ = resp.Body.Close()
 	if resp.StatusCode >= 500 {
-		return security.NewError(security.CodeDeskE503, 503, "local Groxy AI Ollama endpoint returned server error", nil)
+		return security.NewError(security.CodeDeskE503, 503, "local Grex AI Ollama endpoint returned server error", nil)
 	}
 	return nil
 }
@@ -277,7 +277,7 @@ func (b *Bridge) executeFast(ctx context.Context, resp AskResponse, action, prom
 			return AskResponse{}, err
 		}
 		resp.GrabmanDoctor = &docRes
-		resp.Summary = b.redactor.Redact(fmt.Sprintf("Groxy AI ran grabman doctor in instant mode (passed=%t, exit=%s).", docRes.OK, docRes.ExitCode))
+		resp.Summary = b.redactor.Redact(fmt.Sprintf("Grex AI ran grabman doctor in instant mode (passed=%t, exit=%s).", docRes.OK, docRes.ExitCode))
 		return resp, nil
 
 	case "grisp_status":
@@ -287,7 +287,7 @@ func (b *Bridge) executeFast(ctx context.Context, resp AskResponse, action, prom
 			workers = b.supervisorMgr.ListWorkers()
 		}
 		resp.Workers = workers
-		resp.Summary = fmt.Sprintf("Groxy AI checked local Grisp worker status (%d active or registered workers).", len(workers))
+		resp.Summary = fmt.Sprintf("Grex AI checked local Grisp worker status (%d active or registered workers).", len(workers))
 		return resp, nil
 
 	case "workspace_check":
@@ -312,7 +312,7 @@ func (b *Bridge) executeFast(ctx context.Context, resp AskResponse, action, prom
 					resp.Audit = &audit
 				}
 			}
-			resp.Summary = b.redactor.Redact(fmt.Sprintf("Groxy AI ran instant grab check & grab format parity verification (ok=%t).", chk.OK))
+			resp.Summary = b.redactor.Redact(fmt.Sprintf("Grex AI ran instant grab check & grab format parity verification (ok=%t).", chk.OK))
 			return resp, nil
 		}
 	}
@@ -330,11 +330,11 @@ func (b *Bridge) executeFast(ctx context.Context, resp AskResponse, action, prom
 		audit := AuditHTML(fc.Path, fc.Content)
 		resp.Audit = &audit
 		resp.ActionExecuted = "audit_22_rules"
-		resp.Summary = b.redactor.Redact(fmt.Sprintf("Groxy AI completed the 22-rule instant audit on %s: Score %s/100 (Grade %s, PublishSafe=%t, divCount=%s).", fc.Path, audit.Score, audit.Grade, audit.PublishSafe, audit.DivCount))
+		resp.Summary = b.redactor.Redact(fmt.Sprintf("Grex AI completed the 22-rule instant audit on %s: Score %s/100 (Grade %s, PublishSafe=%t, divCount=%s).", fc.Path, audit.Score, audit.Grade, audit.PublishSafe, audit.DivCount))
 		return resp, nil
 	}
 
-	resp.Summary = b.redactor.Redact("Groxy AI fast inspection ready: select a .grab or .grab.html file, or ask to run grabman doctor or audit.")
+	resp.Summary = b.redactor.Redact("Grex AI fast inspection ready: select a .grab or .grab.html file, or ask to run grabman doctor or audit.")
 	return resp, nil
 }
 
@@ -395,7 +395,7 @@ func (b *Bridge) executeDeep(ctx context.Context, resp AskResponse, prompt, relT
 		},
 	}
 	resp.Summary = b.redactor.Redact(fmt.Sprintf(
-		"Groxy AI drafted a gated Deep Plan for %s. Pre-mutation snapshot %s captured; review proposed Score %s/100 (Grade %s) and click Approve & Apply.",
+		"Grex AI drafted a gated Deep Plan for %s. Pre-mutation snapshot %s captured; review proposed Score %s/100 (Grade %s) and click Approve & Apply.",
 		relTarget, snap.SnapshotID, auditPreview.Score, auditPreview.Grade,
 	))
 	_ = ctx
@@ -434,13 +434,13 @@ func synthesizeSafeRemediation(targetPath, currentContent, prompt string) string
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Groxy Desk Semantic Workspace Page</title>
+  <title>DataGrab Semantic Workspace Page</title>
   <meta name="description" content="Pure Grex JS v1.0.0 semantic page built with zero div containers and WCAG AA accessible landmarks." />
   <link rel="canonical" href="http://127.0.0.1:9490/" />
 </head>
 <body>
   <header>
-    <h1>Groxy Desk Workspace View</h1>
+    <h1>DataGrab Workspace View</h1>
   </header>
   <main>
     <section>

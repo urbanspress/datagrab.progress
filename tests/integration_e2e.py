@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-Gate 4 Cross-Layer End-to-End Integration Suite for Groxy Desk v1.5.0.
-Verifies compiled binaries + GRAB v1.1.0 + Grex JS v1.0.0 + GrabLab CMS v1.0.1 + Grex Builder v1.0.0 + grabman v1.0.0 + Unified Groxy AI.
+Gate 4 Cross-Layer End-to-End Integration Suite for DataGrab v1.6.9.
+Verifies compiled binaries + GRAB v1.1.0 + Grex JS v1.0.0 + GrabLab CMS v1.0.1 + Grex Builder v1.0.0 + grabman v1.0.0 + Unified Grex AI.
 """
 import hashlib
 import json
@@ -22,16 +22,16 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 PEER_REPOS = [
-    Path(r"C:\Development\GRAB"),
-    Path(r"C:\Development\grex-js"),
-    Path(r"C:\Development\grablab-cms"),
-    Path(r"C:\Development\grex-builder"),
-    Path(r"C:\Development\groxy-ai"),
-    Path(r"C:\Development\grabman"),
-    Path(r"C:\Development\grabtaculous"),
-    Path(r"C:\Development\gashboard"),
+    Path(r"C:\Development\grab.progress"),
+    Path(r"C:\Development\grex-js.progress"),
+    Path(r"C:\Development\grablab-cms.progress"),
+    Path(r"C:\Development\grex-builder.progress"),
+    Path(r"C:\Development\groxy-ai.progress"),
+    Path(r"C:\Development\grabman.progress"),
+    Path(r"C:\Development\grabtaculous.progress"),
+    Path(r"C:\Development\gashboard.progress"),
     Path(r"C:\Development\grab-ide-icons"),
-    Path(r"C:\Development\plotific-press"),
+    Path(r"C:\Development\plotific-press.progress"),
 ]
 
 
@@ -76,7 +76,7 @@ def sha256_hex(path: Path) -> str:
 
 
 def main():
-    print("[Gate 4] Verifying 10 peer v1.x repositories are strictly clean...")
+    print(f"[Gate 4] Verifying {len(PEER_REPOS)} peer v1.x repositories are strictly clean...")
     assert_peer_repos_clean()
 
     with tempfile.TemporaryDirectory(prefix="groxy-desk-e2e-") as tmp:
@@ -168,7 +168,7 @@ def main():
 
             # Verify /_health, /_ready, /, and static bundle
             st, hdrs, raw_health = http_req("GET", f"{base_url}/_health")
-            assert st == 200 and json.loads(raw_health)["version"] == "1.5.0", f"/_health failed: {st} {raw_health}"
+            assert st == 200 and json.loads(raw_health)["version"] == "1.6.9", f"/_health failed: {st} {raw_health}"
             assert hdrs.get("X-Frame-Options") == "DENY"
             assert hdrs.get("X-Content-Type-Options") == "nosniff"
             assert "script-src 'self'" in hdrs.get("Content-Security-Policy", "")
@@ -180,8 +180,13 @@ def main():
             assert ready_obj["grab_ready"] is True
             assert ready_obj["grabman_ready"] is True
 
-            st, _, root_html = http_req("GET", f"{base_url}/")
+            st, root_hdrs, root_html = http_req("GET", f"{base_url}/")
             assert st == 200
+            assert root_hdrs.get("Cache-Control") == "no-store", root_hdrs
+            build = json.loads(raw_health)["version"]
+            assert f"/public/desk/desk.css?v={build}" in root_html
+            assert f"/public/desk/workbench.js?v={build}" in root_html
+            assert 'id="desk-db-conn-wordmark"' in root_html and 'viewBox="0 0 526 56"' in root_html
             assert session["bearer_token"] not in root_html
             assert session["csrf_token"] not in root_html
             assert "<div" not in root_html.lower()
@@ -190,6 +195,7 @@ def main():
                 "/public/grex/grex.js",
                 "/public/grex/grex.elements.json",
                 "/public/desk/workbench.js",
+                "/public/desk/database-connections-header.svg",
                 "/public/desk/studio-panel.js",
                 "/public/desk/scorecard-panel.js",
                 "/public/desk/fleet-panel.js",
@@ -198,8 +204,9 @@ def main():
                 "/public/desk/dns-panel.js",
                 "/public/desk/author-panel.js",
             ):
-                st, _, _ = http_req("GET", f"{base_url}{asset}")
+                st, asset_hdrs, _ = http_req("GET", f"{base_url}{asset}")
                 assert st == 200, f"Missing embedded asset {asset}: {st}"
+                assert asset_hdrs.get("Cache-Control") == "no-store", asset_hdrs
 
             st, font_hdrs, _ = http_req("GET", f"{base_url}/public/desk/fonts/urbanist-latin-400-normal.woff2")
             assert st == 200 and font_hdrs.get("Content-Type") == "font/woff2", f"Font check failed: {st} {font_hdrs}"
@@ -394,7 +401,7 @@ def main():
             assert st == 200 and 'data-grex-theme="dark"' in dark_html
 
             # 11. v0.2.0 Core grab mcp, Loopback GrabLab CMS Draft + 422, Grex Builder applyAiLayout, 22-Rule Scorecard & Boost
-            print("[Gate 4] Testing v0.2.0 grab mcp, CMS draft, Theme Builder, and Let Groxy Boost This lifecycle...")
+            print("[Gate 4] Testing v0.2.0 grab mcp, CMS draft, Theme Builder, and Let Grex AI Boost This lifecycle...")
             st, _, raw_tools = http_req("GET", f"{base_url}/api/mcp/tools", headers=auth_headers)
             tools_obj = json.loads(raw_tools)
             assert st == 200 and len(tools_obj["tools"]) == 13 and tools_obj["model_switching_allowed"] is False

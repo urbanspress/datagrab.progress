@@ -212,7 +212,7 @@ def exercise_desk(desk, cms_db, radar_db, version):
             (slug,),
         ).fetchall()
         assert entries == [("Desk Acceptance Draft", "draft", None)], entries
-    return f"PASS Groxy AI v1.8.0 + GrabLab CMS {version}: Desk-bound receipt and separately approved draft"
+    return f"PASS Grex AI v1.8.0 + GrabLab CMS {version}: Desk-bound receipt and separately approved draft"
 
 
 @contextmanager

@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"os/exec"
 	"strconv"
 	"time"
 
@@ -24,22 +23,42 @@ func (m *Manager) postgresFullScope(target TargetSpec) (networkScope, error) {
 	if !postgresReplayCandidate {
 		return scope, writeFenceUnavailable("Full database replay is pending Section 9 acceptance.", nil)
 	}
-	if scope.engine != "postgres" || scope.database == "postgres" || target.MaintenanceUser == "" ||
-		target.DBUser == "" || target.DBUser == target.MaintenanceUser {
-		return scope, writeFenceUnavailable("Full logical recovery needs a separate PostgreSQL maintenance login and a database-scoped writer.", nil)
-	}
-	if _, err := exec.LookPath("pg_dump"); err != nil {
-		return scope, writeFenceUnavailable("Install the PostgreSQL 18 pg_dump client for full logical recovery.", err)
+	if scope.engine != "postgres" || scope.database == "postgres" {
+		return scope, writeFenceUnavailable("Choose a target separate from the PostgreSQL maintenance database.", nil)
 	}
 	scope.label = scope.database + " via " + scope.tunnel.view.SSHHost
-	scope.key += ":full:" + security.SHA256Hex([]byte(target.MaintenanceUser))
+	if target.MaintenanceUser == "" {
+		scope.key += ":full:active"
+	} else {
+		if target.DBUser == "" || target.DBUser == target.MaintenanceUser {
+			return scope, writeFenceUnavailable("Reviewed SQL needs a separate PostgreSQL admission login and a database-scoped writer.", nil)
+		}
+		scope.key += ":full:" + security.SHA256Hex([]byte(target.MaintenanceUser))
+	}
 	return scope, nil
 }
 
-// The privileged login only controls admission from the maintenance database.
-// User statements and native dump replay must run on a separate backend
-// authenticated as a principal that cannot reopen the target or change roles.
-func checkPostgresWriter(ctx context.Context, c *sql.Conn) error {
+// User statements require a database-scoped writer separate from the login that
+// controls admission. Host-generated operations may reuse the active login on
+// an allowlisted database.
+func checkPostgresWriter(ctx context.Context, c *sql.Conn, activeLogin bool) error {
+	if activeLogin {
+		// Only host-generated, parameterized operations may use the admission
+		// login. Check the inventory before snapshot or replay so target triggers,
+		// functions, policies and custom types cannot run with those privileges.
+		var eligible bool
+		err := c.QueryRowContext(ctx, `SELECT rolsuper
+			AND current_setting('server_version_num')::integer BETWEEN 180000 AND 189999
+			AND current_setting('server_encoding') = 'UTF8'
+			FROM pg_catalog.pg_roles WHERE rolname = session_user`).Scan(&eligible)
+		if err != nil || !eligible {
+			return writeFenceUnavailable("The connected PostgreSQL login cannot fence this database for a recoverable write.", err)
+		}
+		if err := checkPostgresGoInventory(ctx, c); err != nil {
+			return writeFenceUnavailable("The connected PostgreSQL login needs a database with supported objects that it owns for a recoverable write.", err)
+		}
+		return nil
+	}
 	var eligible bool
 	err := c.QueryRowContext(ctx, `SELECT NOT (r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication OR r.rolbypassrls)
 		AND r.oid <> d.datdba AND NOT EXISTS (SELECT FROM pg_catalog.pg_auth_members WHERE member = r.oid)
@@ -59,7 +78,7 @@ func checkPostgresWriter(ctx context.Context, c *sql.Conn) error {
 	return nil
 }
 
-func postgresTransaction(ctx context.Context, conn *sql.Conn, readOnly bool, run func() error) error {
+func postgresTransaction(ctx context.Context, conn *sql.Conn, readOnly, activeLogin bool, run func() error) error {
 	tx, err := conn.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: readOnly})
 	if err != nil {
 		return err
@@ -68,7 +87,7 @@ func postgresTransaction(ctx context.Context, conn *sql.Conn, readOnly bool, run
 	if _, err := tx.ExecContext(ctx, "SET LOCAL search_path = pg_catalog"); err != nil {
 		return err
 	}
-	if err := checkPostgresWriter(ctx, conn); err != nil {
+	if err := checkPostgresWriter(ctx, conn, activeLogin); err != nil {
 		return err
 	}
 	if err := run(); err != nil {
@@ -78,10 +97,11 @@ func postgresTransaction(ctx context.Context, conn *sql.Conn, readOnly bool, run
 }
 
 func (m *Manager) withPostgresImage(ctx context.Context, target TargetSpec, scope networkScope, apply bool, run func(*sql.Conn) error) error {
+	activeLogin := target.MaintenanceUser == ""
 	if apply {
 		return withPinnedMaintenanceLock(ctx, scope, func(remove *bool) error {
 			return m.withPostgresRestoreFence(ctx, target, scope, remove, func(ctx context.Context, conn *sql.Conn) error {
-				return postgresTransaction(ctx, conn, false, func() error { return run(conn) })
+				return postgresTransaction(ctx, conn, false, activeLogin, func() error { return run(conn) })
 			})
 		})
 	}
@@ -95,10 +115,17 @@ func (m *Manager) withPostgresImage(ctx context.Context, target TargetSpec, scop
 		return err
 	}
 	defer conn.Close()
-	return postgresTransaction(ctx, conn, true, func() error { return run(conn) })
+	return postgresTransaction(ctx, conn, true, activeLogin, func() error { return run(conn) })
 }
 
 func (m *Manager) planPostgresSQL(ctx context.Context, target TargetSpec, operation string, statements []string) (map[string]any, error) {
+	if target.MaintenanceUser == "" {
+		return nil, m.fullNetworkWriteUnavailable(target)
+	}
+	return m.planPostgresWrite(ctx, target, operation, len(statements), nil)
+}
+
+func (m *Manager) planPostgresWrite(ctx context.Context, target TargetSpec, operation string, count int, check func(*sql.Conn) error) (map[string]any, error) {
 	scope, err := m.postgresFullScope(target)
 	if err != nil {
 		return nil, err
@@ -107,6 +134,11 @@ func (m *Manager) planPostgresSQL(ctx context.Context, target TargetSpec, operat
 	defer cancel()
 	var image []byte
 	err = m.withPostgresImage(ctx, target, scope, false, func(c *sql.Conn) error {
+		if check != nil {
+			if err := check(c); err != nil {
+				return err
+			}
+		}
 		var err error
 		image, err = postgresLogicalImage(ctx, c, scope.database, false)
 		return err
@@ -126,11 +158,32 @@ func (m *Manager) planPostgresSQL(ctx context.Context, target TargetSpec, operat
 		return nil, err
 	}
 	return map[string]any{"ok": true, "engine": scope.engine, "target_key": scope.key, "target_label": scope.label,
-		"snapshot": record, "approval_token": token.Token, "statement_count": strconv.Itoa(len(statements)),
+		"snapshot": record, "approval_token": token.Token, "statement_count": strconv.Itoa(count),
 		"plain_summary": scope.restoreSummary("Apply the reviewed SQL after verifying full logical recovery on " + scope.label + ".")}, nil
 }
 
 func (m *Manager) applyPostgresSQL(ctx context.Context, target TargetSpec, operation, approval string, statements []string) (map[string]any, error) {
+	if target.MaintenanceUser == "" {
+		return nil, m.fullNetworkWriteUnavailable(target)
+	}
+	return m.applyPostgresWrite(ctx, target, operation, approval, len(statements), func(c *sql.Conn) (int64, error) {
+		var affected int64
+		for _, statement := range statements {
+			err := c.Raw(func(driver any) error {
+				// Extended protocol enforces one statement per Parse.
+				tag, err := driver.(*stdlib.Conn).Conn().PgConn().ExecParams(ctx, statement, nil, nil, nil, nil).Close()
+				affected += tag.RowsAffected()
+				return err
+			})
+			if err != nil {
+				return affected, err
+			}
+		}
+		return affected, nil
+	})
+}
+
+func (m *Manager) applyPostgresWrite(ctx context.Context, target TargetSpec, operation, approval string, count int, write func(*sql.Conn) (int64, error)) (map[string]any, error) {
 	scope, err := m.postgresFullScope(target)
 	if err != nil {
 		return nil, err
@@ -162,23 +215,21 @@ func (m *Manager) applyPostgresSQL(ctx context.Context, target TargetSpec, opera
 		if _, err := c.ExecContext(ctx, "SELECT pg_catalog.set_config('search_path',pg_catalog.quote_ident($1),true)", scope.schema); err != nil {
 			return err
 		}
-		for _, statement := range statements {
-			err := c.Raw(func(driver any) error {
-				// Extended protocol enforces one statement per Parse at the
-				// server, independently of Desk's review-time SQL splitter.
-				tag, err := driver.(*stdlib.Conn).Conn().PgConn().ExecParams(ctx, statement, nil, nil, nil, nil).Close()
-				affected += tag.RowsAffected()
-				return err
-			})
-			if err != nil {
-				operationErr = err
-				break
-			}
-		}
+		affected, operationErr = write(c)
 		// Deferred triggers can change data at commit. Fire them before
 		// recording the digest or deciding whether the operation succeeded.
 		if operationErr == nil {
 			_, operationErr = c.ExecContext(ctx, "SET CONSTRAINTS ALL IMMEDIATE")
+		}
+		var after []byte
+		if operationErr == nil {
+			_, operationErr = c.ExecContext(ctx, "SET LOCAL search_path = pg_catalog")
+		}
+		if operationErr == nil {
+			operationErr = checkPostgresWriter(ctx, c, target.MaintenanceUser == "")
+		}
+		if operationErr == nil {
+			after, operationErr = postgresLogicalImageFor(ctx, c, scope.database, false, saved)
 		}
 		if operationErr != nil {
 			if _, err := c.ExecContext(ctx, "ROLLBACK TO SAVEPOINT desk_rehearsal"); err != nil {
@@ -186,7 +237,7 @@ func (m *Manager) applyPostgresSQL(ctx context.Context, target TargetSpec, opera
 			}
 			// nextval/setval on an existing sequence survive SQL rollback.
 			// Recover those changes before releasing database admission.
-			current, err := postgresLogicalImage(ctx, c, scope.database, false)
+			current, err := postgresLogicalImageFor(ctx, c, scope.database, false, saved)
 			if err != nil {
 				return errors.Join(operationErr, err)
 			}
@@ -197,16 +248,6 @@ func (m *Manager) applyPostgresSQL(ctx context.Context, target TargetSpec, opera
 			}
 			return m.approvals.WriteDBOutcome(token.SnapshotID, scope.key, security.SHA256Hex(saved))
 		}
-		if _, err := c.ExecContext(ctx, "SET LOCAL search_path = pg_catalog"); err != nil {
-			return err
-		}
-		if err := checkPostgresWriter(ctx, c); err != nil {
-			return err
-		}
-		after, err := postgresLogicalImage(ctx, c, scope.database, false)
-		if err != nil {
-			return err
-		}
 		return m.approvals.WriteDBOutcome(token.SnapshotID, scope.key, security.SHA256Hex(after))
 	})
 	if err != nil {
@@ -216,7 +257,7 @@ func (m *Manager) applyPostgresSQL(ctx context.Context, target TargetSpec, opera
 		return nil, networkRecoveryError(operationErr)
 	}
 	return map[string]any{"ok": true, "engine": scope.engine, "snapshot_id": token.SnapshotID,
-		"affected_rows": strconv.FormatInt(affected, 10), "statements_executed": strconv.Itoa(len(statements))}, nil
+		"affected_rows": strconv.FormatInt(affected, 10), "statements_executed": strconv.Itoa(count)}, nil
 }
 
 func (m *Manager) restorePostgresSQL(ctx context.Context, r RestoreRequest, apply bool) (map[string]any, error) {
@@ -259,7 +300,7 @@ func (m *Manager) restorePostgresSQL(ctx context.Context, r RestoreRequest, appl
 		return m.finishNetworkRestore(r, scope, security.SHA256Hex(saved))
 	}
 	err = m.withPostgresImage(ctx, r.Target, scope, false, func(c *sql.Conn) error {
-		current, err := postgresLogicalImage(ctx, c, scope.database, false)
+		current, err := postgresLogicalImageFor(ctx, c, scope.database, false, saved)
 		if err != nil {
 			return err
 		}

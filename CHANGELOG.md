@@ -1,6 +1,65 @@
-# Changelog — Groxy Desk
+# Changelog — DataGrab
 
-All notable releases of **Groxy Desk** (Step 6 of the GRAB Post-1.0 Ecosystem) are documented in this file.
+All notable releases of **DataGrab** (Step 6 of the GRAB Post-1.0 Ecosystem) are documented in this file.
+
+---
+
+## `v1.6.9` local installer candidate
+
+- Apply the supplied Database Studio toolbar, grid, Columns toggle, Settings icon, and swatch styles. The first grid column shows Submissions and the fetched row count.
+- Remove the center status paragraph and three titlebar menu buttons. Open Connections from the account rail button or the footer power button. The footer shows the active connection.
+- Cycle through monitor-sized fullscreen with the titlebar, borderless fullscreen, and the original window. Escape restores the window from either fullscreen mode.
+- Keep table tabs under the pointer while dragging. Neighboring tabs shift as the dragged tab crosses their midpoints.
+- When selecting an open table, switch to the existing tab or open an independent duplicate with its own filters and selection.
+
+## `v1.6.8` local installer candidate
+
+- Generate the Windows launcher and setup icon from Obsidian Teal. Apply the active theme's small and large window icons at startup and give the versioned shortcuts a fresh Windows shell identity.
+- Refresh the workbench assets on upgrade. Show the supplied full-width Database Connections artwork immediately and keep the saved profiles visible while scrolling.
+- Confirm all connection edits together with **Save(N)** and the bottom **Confirm saving changes** checkbox. Open the themed pickers by clicking the field or its chevron. Put the visibility button inside the password box and remove the SSH password or key passphrase and tunnel ID inputs.
+- Fade in the padded Quick Theme Picker with the current theme first. Keep the Theme and Settings rail buttons highlighted while open and update the Uploads panel layout.
+- Combine Export into one button before New Row. Copy table data for Google Sheets or a formatted table for Google Docs and open the corresponding Google editor. Show Re-dock as text only.
+- Give the fullscreen button an accent-colored hover, remove tooltips from data cells and the column checklist, and use a shadow on the remaining tooltips.
+- Update both Windows icon sizes when selecting a theme, including on open undocked spreadsheets. Keep theme swatches borderless while hovering, pressing, or selecting them.
+- Apply the Database Studio and Uploads layout refinements, use the new fullscreen, Groxy Setup, and Connect icons, and hide the title bar in fullscreen.
+- Place Edit-ready mode at the bottom of General, rename the third connection tab to Extended Options, and limit picker highlighting to the current option. Animate neighboring tabs over 150 ms as a drag crosses their midpoints.
+
+## `v1.6.7` local installer candidate
+
+- Start fresh profiles in Obsidian Teal. Derive the Windows installer and embedded launcher icon from the default accent, correct stale default colors at startup, and update the running window icons on theme changes.
+- Hold the startup title and emblem before showing the version and four animated loading dots. Use the same full-opacity transition for fullscreen entry and exit, restore the previous window placement, and respect reduced motion.
+- Open the Quick Theme Picker from the split-color swatch below Uploads. Show five theme cards per row when they fit and rename Mocha Umber to Gingerbread and GitHub Dark to Arctic Ice.
+- Give the activity rail 28 px icons and enlarge the controls in the 58 px database toolbar. Use the supplied Undo and Redo artwork and put Export after Share with a trailing chevron. Size column sort icons at 16 px, remove the open-tabs bottom border, and apply the theme accent to the Add Table plus. The footer shows connection status and the database name when connected.
+- Open Connections at the top from any entry point. Use the supplied animated heading, center the password visibility control, and show **Current** beside the active profile name. Click the card to choose a saved profile and load it into the form.
+- Show **Saved(N)** while profile fields have unsaved changes and **Save(N)** during review. Checking the accent-colored confirmation box saves the changes. Profile deletion keeps its existing confirmation.
+- Browse for SSH keys in Windows, suggest values from saved profiles, and check remembered host keys on reconnect. Manual verification fields remain available.
+- Shift neighboring table tabs while dragging. Click an active Structure, SQL, or Diagram button again to return to the data grid. Use square, muted gray scrollbars across the workspace and black, bordered custom tooltips in dark themes.
+- Apply the Uploads panel spacing, URL field border, split-column proportions and toolbar icon size from the refined layout.
+- Guide users from the activity rail through the database workspace to the window controls. Install 1.6.7 alongside earlier versions.
+
+## `v1.6.6` local installer candidate
+
+- Remove the redundant title and footer labels. Keep Settings and Uploads on the rail and open Database Connections from the account button below the DataGrab watermark. Show an animated plug in the Connections header.
+- Move the Columns toggle into the spreadsheet toolbar. Refresh the active table after Redo while keeping its column selection, filters, and sort.
+- Sort from inside each column filter without moving the caret. The down arrow sorts A–Z and the up arrow sorts Z–A.
+- Give the startup splash two more seconds and show the version in the active theme's accent color after the burst.
+
+## `v1.6.5` local installer candidate
+
+- Install beside earlier versions with separate shortcuts, application directories, and per-process WebView2 profiles.
+- Show a theme-colored DataGrab emblem in the title bar, About window, startup splash, and Windows taskbar.
+- Open Uploads from the activity rail, sort columns beside their filters, and use the updated saved connection controls.
+
+## `v1.6.0` release candidate
+
+- Rename the Windows app and release assets to DataGrab.
+
+- Move workspace switches into the title bar and expose database search, theme, and connections in the activity rail.
+- Manage saved profiles and SSH settings in the connection drawer. Confirm a database connection before switching the active target.
+- Open, switch, and close table tabs with separate rows and edit context. Refresh the selected table or the schema with one button.
+- Embed the emerald Windows icon in the launcher and installer.
+
+[Walkthrough PDF](docs/releases/pdf/DataGrab-v1.6.0-Guide.pdf) | [Compatibility matrix and release notes](docs/releases/pdf/DataGrab-v1.6.0-RELEASE-NOTES.md)
 
 ---
 

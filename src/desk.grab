@@ -2,16 +2,24 @@ use json
 use server
 
 # ==============================================================================
-# Groxy Desk v1.5.0 — Companion GRAB Contract Manifest
+# DataGrab v1.6.9 — Companion GRAB Contract Manifest
 # Verifies template bindings & health route schema against GRAB v1.1.0.
 # ==============================================================================
 
 set initial_theme to "light"
+set initial_palette to "light-plus"
+set desk_version to "1.6.9"
+set initial_startup_workspace to "database"
+set initial_specific_workspace to "code"
+set initial_last_workspace to ""
+set initial_startup_table to ""
+set desktop_preferences to "{}"
+set desktop_zoom to "100"
 
 route "GET" "/_health"
-  give back server.json using 200, record {ok: yes, status: "ok", service: "groxy-desk", version: "1.5.0", bind: "127.0.0.1"}
+  give back server.json using 200, record {ok: yes, status: "ok", service: "groxy-desk", version: desk_version, bind: "127.0.0.1"}
 end
 
 route "GET" "/"
-  give back server.html using "../views/workbench.grab.html", record {initial_theme: initial_theme}
+  give back server.html using "../views/workbench.grab.html", record {initial_theme: initial_theme, initial_palette: initial_palette, desk_version: desk_version, initial_startup_workspace: initial_startup_workspace, initial_specific_workspace: initial_specific_workspace, initial_last_workspace: initial_last_workspace, initial_startup_table: initial_startup_table, desktop_preferences: desktop_preferences, desktop_zoom: desktop_zoom}
 end

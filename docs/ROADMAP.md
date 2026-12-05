@@ -1,6 +1,8 @@
-# Groxy Desk Roadmap
+# DataGrab Roadmap
 
-**Repositories:** `urbanspress/groxy-desk.progress` (active development) / `urbanspress/groxy-desk.stable` (verified releases)  
+**Repositories:** `urbanspress/datagrab.progress` (active development) / `urbanspress/datagrab.stable` (verified releases)\
+
+The planned GitHub names are `urbanspress/datagrab.progress` and `urbanspress/datagrab.stable`.
 **Foundational Baselines:** **GRAB `v1.1.0`**, **Grex JS `v1.0.0`**, **GrabLab CMS `v1.0.1`**, **Grex Theme Builder `v1.0.0`**, **Groxy AI `v1.0.0`**, **`grabman v1.0.0`**, **Grabtaculous `v1.0.0`**, and **Gashboard `v1.0.0`**
 
 **Status Labels:**
@@ -12,6 +14,16 @@
 
 ---
 
+## `v1.6.9` DevTools local Windows candidate
+
+**Status** Approved for local implementation and verification. [SPEC-169](../specifications/GROXY-DESK-SPEC-169.md)
+
+- Apply the supplied Database Studio styles and simplify the titlebar and connection footer.
+- Show the fetched row count in the Submissions gutter. Confirm opening an independent duplicate table tab and shift neighboring tabs during drag.
+- Cycle fullscreen through titlebar and borderless modes before restoring the original window. Package the Windows candidate for side-by-side owner testing.
+
+---
+
 ## `v0.1.0` — Native Desktop Shell, Local `Grisp` Multi-Worker Supervisor, Workspace Manager & Unified `Groxy AI` Host Bridge
 
 **Status:** Complete ([`specifications/GROXY-DESK-SPEC-001.md`](../specifications/GROXY-DESK-SPEC-001.md)) — Released `v0.1.0` (All 4 Gates Passed)
@@ -20,7 +32,7 @@ Target Scope:
 - **Native Windows WebView2 + `Grex JS v1.0.0` Zero-`<div>` Workbench:** Lightweight native desktop shell paired with a `127.0.0.1:9490` Go host daemon (`CGO_ENABLED=0`), zero-FOUC Light/Dark WCAG AA (`>= 4.5:1`) theme parity, and semantic 20-element layout (`divCount === 0`).
 - **Local `Grisp` (`grab.exe`) Multi-Worker Supervisor:** 1-click start, stop, and atomic `--reload` for local GRAB / GrabLab / Grex sites on private loopback ports (`127.0.0.1:8765–8772`) with live `/_health` and `/_ready` telemetry and structured log streaming.
 - **Workspace Project Manager (`grabman v1.0.0`):** Integrated UI for `grabman init`, `grabman doctor`, and `grabman solve --verify` with `GRAB-E401` path confinement and plain-English diagnostics.
-- **Unified `Groxy AI` Default Agent Bar & Adaptive Reasoning Router:** Single permanent built-in agent identity (zero model-switching dropdowns) automatically routing instant daily checks vs. deep multi-step reasoning locally via Ollama/OpenCode or optional encrypted provider keys.
+- **Unified `Grex AI` Default Agent Bar & Adaptive Reasoning Router:** Single permanent built-in agent identity (zero model-switching dropdowns) automatically routing instant daily checks vs. deep multi-step reasoning locally via Ollama/OpenCode or optional encrypted provider keys.
 
 ---
 
@@ -89,10 +101,10 @@ Target Scope:
 **Status:** Approved & Frozen — Complete (**Stage 4 Pre-Release Cross-Layer Security & Contract Sign-Off: PASS — Released as `v1.2.0`**) ([`specifications/GROXY-DESK-SPEC-120.md`](../specifications/GROXY-DESK-SPEC-120.md) | [Walkthrough PDF](releases/pdf/Groxy-Desk-v1.2.0-Guide.pdf))
 
 Target Scope:
-- **Sticky Top Workspace Mode Switcher & `Urbanist` Typography:** Clean sticky top header with `Urbanist` geometric typography, authenticated loopback status badge, Light/Dark theme toggle, and 3 dedicated full-viewport workspace tabs (`role="tablist"` with `ArrowLeft`/`ArrowRight`/`Home`/`End` keyboard navigation and URL hash/session persistence) while preserving shared workspace context, active SSH tunnels, and Unified `Groxy AI` state.
+- **Sticky Top Workspace Mode Switcher & `Urbanist` Typography:** Clean sticky top header with `Urbanist` geometric typography, authenticated loopback status badge, Light/Dark theme toggle, and 3 dedicated full-viewport workspace tabs (`role="tablist"` with `ArrowLeft`/`ArrowRight`/`Home`/`End` keyboard navigation and URL hash/session persistence) while preserving shared workspace context, active SSH tunnels, and Unified `Grex AI` state.
 - **Tab 1 — `Database Studio` (True DbGate 3-Pane Layout):** Left sidebar (saved/active `PostgreSQL`, `MariaDB`, `SQLite` connections + expandable `Tables`/`Views`/`Triggers` schema tree), center workspace (focused action toolbar: `Run Query`, `Export CSV/XLSX/JSON/SQL`, `ER Diagram`, `Schema Diff`, `Undo Snapshot` + multi-tab autocomplete SQL editor over spreadsheet-style data grid), and right inspector (`ADR-025c` exact-decimal editor, pre-mutation snapshot guard, and `GROXY-SAFE-001` approval/rollback drawer).
 - **Tab 2 — `Browser & Radar` (Full-Height 50/50 Split Pane):** Isolated WebView2 allowlisted browser with origin lock badge on the left, paired with Bestseller Radar niche explorer, `BRAND-DNA.md` prefill preview, and `GrabLab CMS` draft handoff panel on the right.
-- **Tab 3 — `Code & Grex Studio` (Clean 3-Pane Vibe-Coding Studio):** Workspace file explorer & `grabman` tools on the left, active `.grab`/`.html` code workbench & responsive `Grex` visual preview canvas in the center, and Unified `Groxy AI` Adaptive Reasoning co-pilot & 22-rule audit scorecard on the right.
+- **Tab 3 — `Code & Grex Studio` (Clean 3-Pane Vibe-Coding Studio):** Workspace file explorer & `grabman` tools on the left, active `.grab`/`.html` code workbench & responsive `Grex` visual preview canvas in the center, and Unified `Grex AI` Adaptive Reasoning co-pilot & 22-rule audit scorecard on the right.
 - **Zero Regression & Pure `Grex JS v1.0.0` Conformance:** 100% preservation of existing `v1.1.0` DOM element IDs, ARIA attributes, and API bindings (`divCount === 0`, `innerHTMLWriteCount === 0`, zero `eval()`, Light & Dark WCAG AA `>= 4.5:1` contrast).
 
 ---
@@ -159,3 +171,45 @@ Target Scope:
 - Combine the brand mark, seven menus, Command Search, theme toggle, and window controls in the 32px Windows title bar. Preserve native window dragging, resizing, snapping, and the Windows system menu.
 - Use a shared subprocess launcher to start Windows background tools with `CREATE_NO_WINDOW`, keeping their output and errors in the workbench.
 - Preserve WebView2 research isolation, frozen Grex and workspace contracts, exact database values, and the approval and snapshot workflow.
+
+---
+
+## `v1.6.8` — Windows startup and database workflow refinements
+
+**Status** Local Windows candidate for owner testing. The portable build passed side-by-side testing with 1.6.7. Fresh-install taskbar verification remains pending. [SPEC-168](../specifications/GROXY-DESK-SPEC-168.md) | [Walkthrough PDF](releases/pdf/DataGrab-v1.6.8-Guide.pdf)
+
+- Rebuild the launcher icon from the default Obsidian Teal accent, apply theme icons at window creation, and refresh versioned Windows shortcuts and WebView2 assets.
+- Render the supplied Connections heading at the drawer's available width. Keep saved profiles visible while scrolling. Use **Save(N)** and the bottom confirmation checkbox for all pending edits.
+- Open the themed pickers by clicking the input or chevron. Move password visibility controls inside their input boxes and remove the SSH password or key passphrase and tunnel ID inputs.
+- Fade in the padded Quick Theme Picker with the current palette first. Keep the Theme and Settings rail buttons highlighted while open. Update Uploads and remove tooltips from the column checklist.
+- Combine table export actions and prepare spreadsheet or formatted document clipboard data for Google editors. Refine fullscreen hover and make the detached Re-dock control text only.
+- Refresh the Windows icons on the main and undocked spreadsheet windows when the theme changes. Keep quick-theme swatches borderless and hide the title bar in fullscreen.
+- Refine Database Studio spacing and controls, move Edit-ready mode into General, and rename Options to Extended Options. Clear picker hover on exit and animate neighboring table tabs during reordering.
+
+## `v1.6.7` — Theme, fullscreen, and database workspace refinements
+
+**Status** Local Windows candidate for owner testing. [SPEC-167](../specifications/GROXY-DESK-SPEC-167.md) | [Walkthrough PDF](releases/pdf/DataGrab-v1.6.7-Guide.pdf)
+
+- Default to Obsidian Teal with theme-derived Windows icons. Use the same full-opacity layout transition on fullscreen entry and exit and restore the previous window placement.
+- Show a five-column Themes grid when space permits, with Gingerbread, Arctic Ice, and a split-color Quick Theme Picker directly below Uploads.
+- Hold the startup title and emblem before showing the version and four animated dots. Enlarge the database toolbar controls, use the supplied Undo and Redo icons, and simplify Export and the footer. Use 16 px column sort icons, an accent-colored Add Table plus, and a borderless bottom edge on the open tabs.
+- Open the 700 px Connections drawer at the top from every entry point. Use the supplied animated plug artwork, center the password visibility control, and keep the 90 vh drawer scrollable on compact screens. Browse for SSH keys in Windows, suggest saved connection values, and check remembered host keys on subsequent connections.
+- Mark the connected profile **Current**. Expand the saved connection card to switch profiles. Show the changed-field count and save when the user checks the accent confirmation box. Keep confirmation for deletion.
+- Return to the data grid when the active Structure, SQL, or Diagram button is clicked again. Apply the Uploads layout refinements, square muted gray scrollbars, and black bordered custom tooltips in dark themes. Animate table-tab reordering.
+- Walk through the workspace from the rail to the window controls. Package a separate Windows installer and WebView2 profile.
+
+## `v1.6.6` — Spreadsheet refresh, two-state sorting, and startup polish
+
+**Status** The local candidate passed Go, GRAB, frontend, native WebView2, and cross-layer verification. The versioned side-by-side installer is ready for owner testing. [SPEC-166](../specifications/GROXY-DESK-SPEC-166.md) | [Walkthrough PDF](releases/pdf/DataGrab-v1.6.6-Guide.pdf)
+
+The title bar and footer drop redundant labels. The activity rail holds Settings and Uploads, then the DataGrab watermark and the account button that opens the animated Database Connections drawer. The spreadsheet toolbar holds the Columns toggle and Refresh, and the filter boxes contain the two-state sort buttons. The extended startup splash shows the current version in the theme accent after the DataGrab burst.
+
+---
+
+## `v1.6.0` — Compact workbench, connection drawer, table tabs, and DataGrab branding
+
+**Status** Independent Stage 4 verification passed on 2026-11-23. The owner approved publication after the repository renames. [SPEC-160](../specifications/GROXY-DESK-SPEC-160.md) | [Walkthrough PDF](releases/pdf/DataGrab-v1.6.0-Guide.pdf)
+
+- Move the workspace switches into the native title bar and put database search, appearance, and connection controls on the activity rail.
+- Manage connections in a keyboard-accessible drawer. Keep table documents scoped to their database target and retain separate SQL tabs, exact values, approvals, and snapshots.
+- Embed the emerald mark in the Windows GUI launcher and the Inno Setup installer.

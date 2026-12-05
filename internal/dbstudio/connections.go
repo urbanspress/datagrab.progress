@@ -1,6 +1,7 @@
 package dbstudio
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -30,6 +31,7 @@ type SavedConnection struct {
 	DBUser            string `json:"db_user,omitempty"`
 	DBName            string `json:"db_name,omitempty"`
 	SchemaName        string `json:"schema_name,omitempty"`
+	UploadDirectory   string `json:"upload_directory,omitempty"`
 	DBPasswordEnc     string `json:"db_password_enc,omitempty"`
 	BridgeBearerEnc   string `json:"bridge_bearer_enc,omitempty"`
 	SSHEnabled        bool   `json:"ssh_enabled,omitempty"`
@@ -47,29 +49,31 @@ type SavedConnection struct {
 
 // ConnectionUpsertRequest saves or updates a Database Studio connection profile.
 type ConnectionUpsertRequest struct {
-	ID                string `json:"id,omitempty"`
-	Name              string `json:"name"`
-	Engine            string `json:"engine"`
-	SQLitePath        string `json:"sqlite_path,omitempty"`
-	DBHost            string `json:"db_host,omitempty"`
-	DBPort            string `json:"db_port,omitempty"`
-	DBUser            string `json:"db_user,omitempty"`
-	DBPassword        string `json:"db_password,omitempty"`
-	ClearDBPassword   bool   `json:"clear_db_password,omitempty"`
-	DBName            string `json:"db_name,omitempty"`
-	SchemaName        string `json:"schema_name,omitempty"`
-	BridgeBearer      string `json:"bridge_bearer,omitempty"`
-	ClearBridgeBearer bool   `json:"clear_bridge_bearer,omitempty"`
-	SSHEnabled        bool   `json:"ssh_enabled,omitempty"`
-	SSHHost           string `json:"ssh_host,omitempty"`
-	SSHPort           string `json:"ssh_port,omitempty"`
-	SSHUser           string `json:"ssh_user,omitempty"`
-	SSHPrivateKeyPath string `json:"ssh_private_key_path,omitempty"`
-	KnownHostsPath    string `json:"known_hosts_path,omitempty"`
-	PinnedFingerprint string `json:"pinned_fingerprint,omitempty"`
-	RemoteDBPort      string `json:"remote_db_port,omitempty"`
-	SSHPassword       string `json:"ssh_password,omitempty"`
-	ClearSSHPassword  bool   `json:"clear_ssh_password,omitempty"`
+	ID                string   `json:"id,omitempty"`
+	Fields            []string `json:"fields,omitempty"`
+	Name              string   `json:"name"`
+	Engine            string   `json:"engine"`
+	SQLitePath        string   `json:"sqlite_path,omitempty"`
+	DBHost            string   `json:"db_host,omitempty"`
+	DBPort            string   `json:"db_port,omitempty"`
+	DBUser            string   `json:"db_user,omitempty"`
+	DBPassword        string   `json:"db_password,omitempty"`
+	ClearDBPassword   bool     `json:"clear_db_password,omitempty"`
+	DBName            string   `json:"db_name,omitempty"`
+	SchemaName        string   `json:"schema_name,omitempty"`
+	UploadDirectory   string   `json:"upload_directory,omitempty"`
+	BridgeBearer      string   `json:"bridge_bearer,omitempty"`
+	ClearBridgeBearer bool     `json:"clear_bridge_bearer,omitempty"`
+	SSHEnabled        bool     `json:"ssh_enabled,omitempty"`
+	SSHHost           string   `json:"ssh_host,omitempty"`
+	SSHPort           string   `json:"ssh_port,omitempty"`
+	SSHUser           string   `json:"ssh_user,omitempty"`
+	SSHPrivateKeyPath string   `json:"ssh_private_key_path,omitempty"`
+	KnownHostsPath    string   `json:"known_hosts_path,omitempty"`
+	PinnedFingerprint string   `json:"pinned_fingerprint,omitempty"`
+	RemoteDBPort      string   `json:"remote_db_port,omitempty"`
+	SSHPassword       string   `json:"ssh_password,omitempty"`
+	ClearSSHPassword  bool     `json:"clear_ssh_password,omitempty"`
 }
 
 // ConnectionView exposes safe metadata without ever returning plaintext passwords or bearers.
@@ -83,6 +87,7 @@ type ConnectionView struct {
 	DBUser            string `json:"db_user,omitempty"`
 	DBName            string `json:"db_name,omitempty"`
 	SchemaName        string `json:"schema_name,omitempty"`
+	UploadDirectory   string `json:"upload_directory,omitempty"`
 	HasDBPassword     bool   `json:"has_db_password"`
 	DBPasswordMasked  string `json:"db_password_masked,omitempty"`
 	HasBridgeBearer   bool   `json:"has_bridge_bearer"`
@@ -132,8 +137,9 @@ func NewConnectionStore(stateDir string, redactor *security.SecretRedactor) (*Co
 
 // List returns all saved connection profiles without secrets, sorted by name then ID.
 func (cs *ConnectionStore) List() []ConnectionView {
-	cs.mu.RLock()
-	defer cs.mu.RUnlock()
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	_ = cs.load()
 	out := make([]ConnectionView, 0, len(cs.items))
 	for _, item := range cs.items {
 		out = append(out, toConnectionView(item))
@@ -149,15 +155,83 @@ func (cs *ConnectionStore) List() []ConnectionView {
 	return out
 }
 
+// ConnectAndSave verifies the submitted settings on a fresh connection before
+// replacing the saved profile. Blank secret fields keep the stored values.
+func (m *Manager) ConnectAndSave(ctx context.Context, req ConnectionUpsertRequest) (map[string]any, error) {
+	if len(req.Fields) > 0 {
+		return nil, security.NewError(security.CodeDeskE101, 400, "connecting requires a full profile", nil)
+	}
+	if m.connections == nil {
+		return nil, security.NewError(security.CodeDeskE101, 500, "connection store unavailable", nil)
+	}
+	dbPassword, sshPassword, bearer, err := m.connections.ResolveSecrets(req.ID)
+	if err != nil {
+		return nil, err
+	}
+	req.DBPassword = connectionSecret(req.DBPassword, dbPassword, req.ClearDBPassword)
+	req.SSHPassword = connectionSecret(req.SSHPassword, sshPassword, req.ClearSSHPassword)
+	req.BridgeBearer = connectionSecret(req.BridgeBearer, bearer, req.ClearBridgeBearer)
+	// Persist the exact credentials verified here, including any empty values.
+	req.ClearDBPassword, req.ClearSSHPassword, req.ClearBridgeBearer = true, true, true
+
+	target := TargetSpec{
+		Engine:       normalizeEngine(req.Engine),
+		SQLitePath:   strings.TrimSpace(req.SQLitePath),
+		DBUser:       strings.TrimSpace(req.DBUser),
+		DBPassword:   req.DBPassword,
+		DBName:       strings.TrimSpace(req.DBName),
+		SchemaName:   strings.TrimSpace(req.SchemaName),
+		BridgeBearer: req.BridgeBearer,
+	}
+	committed := false
+	var tunnel *TunnelView
+	switch target.Engine {
+	case "postgres", "mariadb", "sqlite-bridge":
+		view, err := m.tunnels.openTunnel(ctx, OpenTunnelRequest{
+			Engine: target.Engine, SSHHost: strings.TrimSpace(req.SSHHost), SSHPort: req.SSHPort,
+			SSHUser: req.SSHUser, SSHPassword: req.SSHPassword, SSHPrivateKeyPath: req.SSHPrivateKeyPath,
+			KnownHostsPath: strings.TrimSpace(req.KnownHostsPath), PinnedFingerprint: req.PinnedFingerprint,
+			RemoteDBHost: req.DBHost, RemoteDBPort: firstNonEmpty(req.RemoteDBPort, req.DBPort),
+		})
+		if err != nil {
+			return nil, err
+		}
+		req.PinnedFingerprint = view.PinnedFingerprint
+		target.TunnelID = view.TunnelID
+		tunnel = &view
+		defer func() {
+			if !committed {
+				m.tunnels.CloseTunnel(view.TunnelID)
+			}
+		}()
+	}
+	schema, err := m.inspectSchema(ctx, target, true)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	view, err := m.connections.Save(req)
+	if err != nil {
+		return nil, err
+	}
+	committed = true
+	m.tunnels.evictConnectionPools(view.ID)
+	return map[string]any{
+		"ok": true, "connection": view, "connections": m.connections.List(), "schema": schema, "tunnel": tunnel,
+	}, nil
+}
+
+func connectionSecret(draft, saved string, clear bool) string {
+	if draft == "" && !clear {
+		return saved
+	}
+	return draft
+}
+
 // Save creates or updates an encrypted connection profile in stateDir/db-connections.json.
 func (cs *ConnectionStore) Save(req ConnectionUpsertRequest) (ConnectionView, error) {
-	engine := normalizeEngine(req.Engine)
-	switch engine {
-	case "sqlite", "sqlite-bridge", "postgres", "mariadb":
-	default:
-		return ConnectionView{}, security.NewError(security.CodeDeskE101, 400, "engine must be sqlite, sqlite-bridge, postgres, or mariadb", nil)
-	}
-
 	id := strings.TrimSpace(req.ID)
 	if id == "" {
 		var rnd [6]byte
@@ -169,11 +243,38 @@ func (cs *ConnectionStore) Save(req ConnectionUpsertRequest) (ConnectionView, er
 	if !reSafeConnID.MatchString(id) {
 		return ConnectionView{}, security.NewError(security.CodeDeskE101, 400, "connection id contains invalid characters", nil)
 	}
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	if err := cs.load(); err != nil {
+		return ConnectionView{}, err
+	}
+	existing, exists := cs.items[id]
+	if len(req.Fields) > 0 {
+		if !exists {
+			return ConnectionView{}, security.NewError(security.CodeDeskE101, 404, "connection profile no longer exists", nil)
+		}
+		if err := req.keepUneditedFields(existing); err != nil {
+			return ConnectionView{}, err
+		}
+	}
+	engine := normalizeEngine(req.Engine)
+	switch engine {
+	case "sqlite", "sqlite-bridge", "postgres", "mariadb":
+	default:
+		return ConnectionView{}, security.NewError(security.CodeDeskE101, 400, "engine must be sqlite, sqlite-bridge, postgres, or mariadb", nil)
+	}
 
 	for _, portField := range []string{req.DBPort, req.SSHPort, req.RemoteDBPort} {
 		trimmed := strings.TrimSpace(portField)
 		if trimmed != "" && !security.IsExactIntString(trimmed) {
 			return ConnectionView{}, security.NewError(security.CodeDeskE101, 400, "port values must be exact base-10 integers", nil)
+		}
+	}
+
+	uploadDirectory := strings.TrimSpace(req.UploadDirectory)
+	if uploadDirectory != "" {
+		if err := validateMediaDirectory(uploadDirectory); err != nil {
+			return ConnectionView{}, err
 		}
 	}
 
@@ -191,10 +292,6 @@ func (cs *ConnectionStore) Save(req ConnectionUpsertRequest) (ConnectionView, er
 		return ConnectionView{}, err
 	}
 
-	cs.mu.Lock()
-	defer cs.mu.Unlock()
-
-	existing, exists := cs.items[id]
 	now := time.Now().UTC().Format(time.RFC3339)
 	createdAt := now
 	if exists && existing.CreatedAt != "" {
@@ -223,6 +320,7 @@ func (cs *ConnectionStore) Save(req ConnectionUpsertRequest) (ConnectionView, er
 		DBUser:            strings.TrimSpace(req.DBUser),
 		DBName:            strings.TrimSpace(req.DBName),
 		SchemaName:        strings.TrimSpace(req.SchemaName),
+		UploadDirectory:   uploadDirectory,
 		SSHEnabled:        sshEnabled,
 		SSHHost:           sshHost,
 		SSHPort:           firstNonEmpty(strings.TrimSpace(req.SSHPort), "22"),
@@ -281,6 +379,44 @@ func (cs *ConnectionStore) Save(req ConnectionUpsertRequest) (ConnectionView, er
 	return toConnectionView(rec), nil
 }
 
+// Merge a field save with the current profile while holding the connection
+// store lock. A second window's edits and all untouched secrets survive.
+func (req *ConnectionUpsertRequest) keepUneditedFields(existing SavedConnection) error {
+	fields := map[string]struct {
+		target *string
+		saved  string
+	}{
+		"name": {&req.Name, existing.Name}, "engine": {&req.Engine, existing.Engine},
+		"sqlite_path": {&req.SQLitePath, existing.SQLitePath}, "db_host": {&req.DBHost, existing.DBHost},
+		"db_port": {&req.DBPort, existing.DBPort}, "db_user": {&req.DBUser, existing.DBUser},
+		"db_name": {&req.DBName, existing.DBName}, "schema_name": {&req.SchemaName, existing.SchemaName},
+		"upload_directory": {&req.UploadDirectory, existing.UploadDirectory},
+		"ssh_host":         {&req.SSHHost, existing.SSHHost}, "ssh_port": {&req.SSHPort, existing.SSHPort},
+		"ssh_user": {&req.SSHUser, existing.SSHUser}, "ssh_private_key_path": {&req.SSHPrivateKeyPath, existing.SSHPrivateKeyPath},
+		"known_hosts_path":   {&req.KnownHostsPath, existing.KnownHostsPath},
+		"pinned_fingerprint": {&req.PinnedFingerprint, existing.PinnedFingerprint},
+		"remote_db_port":     {&req.RemoteDBPort, existing.RemoteDBPort},
+		"db_password":        {&req.DBPassword, ""}, "ssh_password": {&req.SSHPassword, ""}, "bridge_bearer": {&req.BridgeBearer, ""},
+	}
+	selected := make(map[string]bool, len(req.Fields))
+	for _, name := range req.Fields {
+		if _, ok := fields[name]; !ok || selected[name] {
+			return security.NewError(security.CodeDeskE101, 400, "invalid connection save field", nil)
+		}
+		selected[name] = true
+	}
+	for name, field := range fields {
+		if !selected[name] {
+			*field.target = field.saved
+		}
+	}
+	req.ClearDBPassword = selected["db_password"] && req.ClearDBPassword
+	req.ClearSSHPassword = selected["ssh_password"] && req.ClearSSHPassword
+	req.ClearBridgeBearer = selected["bridge_bearer"] && req.ClearBridgeBearer
+	req.SSHEnabled = existing.SSHEnabled && !selected["engine"] && !selected["ssh_host"] && !selected["pinned_fingerprint"]
+	return nil
+}
+
 // Delete removes a saved connection profile by ID.
 func (cs *ConnectionStore) Delete(id string) (bool, error) {
 	trimmed := strings.TrimSpace(id)
@@ -289,6 +425,9 @@ func (cs *ConnectionStore) Delete(id string) (bool, error) {
 	}
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
+	if err := cs.load(); err != nil {
+		return false, err
+	}
 	prev, exists := cs.items[trimmed]
 	if !exists {
 		return false, nil
@@ -303,18 +442,9 @@ func (cs *ConnectionStore) Delete(id string) (bool, error) {
 
 // ResolveSecrets decrypts stored secrets strictly in Go memory for tunnel/database connections.
 func (cs *ConnectionStore) ResolveSecrets(id string) (dbPassword, sshPassword, bridgeBearer string, err error) {
-	trimmed := strings.TrimSpace(id)
-	if trimmed == "" {
-		return "", "", "", nil
-	}
-	if !reSafeConnID.MatchString(trimmed) {
-		return "", "", "", security.NewError(security.CodeDeskE101, 400, "invalid connection id", nil)
-	}
-	cs.mu.RLock()
-	rec, exists := cs.items[trimmed]
-	cs.mu.RUnlock()
-	if !exists {
-		return "", "", "", nil
+	rec, err := cs.savedConnection(id)
+	if err != nil || rec.ID == "" {
+		return "", "", "", err
 	}
 	key, err := security.ResolveMasterKey(cs.stateDir)
 	if err != nil {
@@ -344,6 +474,22 @@ func (cs *ConnectionStore) ResolveSecrets(id string) (dbPassword, sshPassword, b
 	return dbPassword, sshPassword, bridgeBearer, nil
 }
 
+func (cs *ConnectionStore) savedConnection(id string) (SavedConnection, error) {
+	trimmed := strings.TrimSpace(id)
+	if trimmed == "" {
+		return SavedConnection{}, nil
+	}
+	if !reSafeConnID.MatchString(trimmed) {
+		return SavedConnection{}, security.NewError(security.CodeDeskE101, 400, "invalid connection id", nil)
+	}
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	if err := cs.load(); err != nil {
+		return SavedConnection{}, err
+	}
+	return cs.items[trimmed], nil
+}
+
 func (cs *ConnectionStore) storePath() string {
 	return filepath.Join(cs.stateDir, connectionsFileName)
 }
@@ -352,17 +498,16 @@ func (cs *ConnectionStore) load() error {
 	raw, err := os.ReadFile(cs.storePath())
 	if err != nil {
 		if os.IsNotExist(err) {
+			clear(cs.items)
 			return nil
 		}
 		return security.NewError(security.CodeDeskE101, 500, "failed reading saved connections", err)
 	}
 	var list []SavedConnection
-	if len(strings.TrimSpace(string(raw))) == 0 {
-		return nil
+	if len(strings.TrimSpace(string(raw))) != 0 && json.Unmarshal(raw, &list) != nil {
+		return security.NewError(security.CodeDeskE101, 500, "invalid saved connections store format", nil)
 	}
-	if err := json.Unmarshal(raw, &list); err != nil {
-		return security.NewError(security.CodeDeskE101, 500, "invalid saved connections store format", err)
-	}
+	clear(cs.items)
 	for _, rec := range list {
 		if reSafeConnID.MatchString(rec.ID) {
 			cs.items[rec.ID] = rec
@@ -381,7 +526,7 @@ func (cs *ConnectionStore) saveLocked() error {
 	if err != nil {
 		return security.NewError(security.CodeDeskE101, 500, "failed encoding saved connections", err)
 	}
-	if err := os.WriteFile(cs.storePath(), raw, 0o600); err != nil {
+	if err := security.WriteFileAtomic(cs.storePath(), raw, 0o600); err != nil {
 		return security.NewError(security.CodeDeskE101, 500, "failed persisting saved connections", err)
 	}
 	return nil
@@ -402,6 +547,7 @@ func toConnectionView(rec SavedConnection) ConnectionView {
 		DBUser:            rec.DBUser,
 		DBName:            rec.DBName,
 		SchemaName:        rec.SchemaName,
+		UploadDirectory:   rec.UploadDirectory,
 		HasDBPassword:     rec.DBPasswordEnc != "",
 		DBPasswordMasked:  masked,
 		HasBridgeBearer:   rec.BridgeBearerEnc != "",

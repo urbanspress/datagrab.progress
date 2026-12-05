@@ -70,6 +70,19 @@
 | **Native Desktop Vibe-Coding IDE & Studio** | `urbanspress/groxy-desk` | `>= v0.1.0` | `Yes` | `No` |
 ````
 
+### Permanent VIBE-RUN-SUMMARY-XXX.pdf Standard
+Every `VIBE-RUN-SUMMARY-XXX.pdf` generated across any repository (`grab report pdf` / `internal/runreport`) MUST contain all three structured sections below:
+1. **Technical Changes & Verification Gates:** Files added or modified plus exact build, vet, and test suites passed.
+2. **What This Means for Users & Everyday Examples:**
+   - Opens with a plain-English headline summarizing the milestone's real-world leap.
+   - Includes **`What Changed:`** and **`Real-World User Example:`** subsections in clear, non-technical language beneath the technical changes so any founder or user immediately sees how the storefront/app experience improved.
+3. **Ecosystem Layer Impact & Upgrade Guide:**
+   - Clearly states which neighboring ecosystem layers (`GrabLab CMS`, `GrexBuilder`, `Grex AI`, `DataGrab`, `GRAB`) benefit from or are affected by the changes and how they interact.
+   - Every layer entry MUST explicitly carry one of the three status badges rendered as color-coded pills in `VIBE-RUN-SUMMARY-XXX.pdf`:
+     - `[COMPATIBLE]` (Green): works with zero changes required.
+     - `[SLIGHTLY COMPATIBLE]` (or `[UPGRADE RECOMMENDED]`, Amber): works in backwards-compatible mode but benefits from a minor upgrade.
+     - `[UPGRADE REQUIRED]` (Red): neighboring layer must be upgraded to unlock or stay compatible with the changes.
+
 ### Mandatory Milestone Snapshot & Codex Handoff Rule
 - **Ecosystem Snapshot & Codex Handoff Sync:** At the end of every milestone (before closing the milestone, handing off between agents, or pushing release promotions), every agent MUST run:
   ```powershell
